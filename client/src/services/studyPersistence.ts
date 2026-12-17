@@ -3,7 +3,18 @@ import type { Folder, StudySession } from '../types';
 export type StudySnapshot = { studies: StudySession[]; folders: Folder[] };
 export type StoredSnapshot = StudySnapshot & { revision: number };
 export type RecoveryCopy = StudySnapshot & { id: string; label: string; updatedAt: number; unclaimed?: boolean };
-export type SaveResult = { localSaved: boolean; cloudSaved: boolean; error?: string };
+export type SaveResult = { localSaved: boolean; cloudSaved: boolean; retryable?: boolean; error?: string };
+type CacheWrite = (key: string, value: StudySnapshot & {
+  userId: string; updatedAt: number; pending: boolean; baseRevision: number;
+}) => Promise<void>;
+
+export class StudyConflict extends Error {}
+
+// Postgres jsonb can reorder object keys. Array order still matters.
+const canonical = (json: string) => JSON.stringify(JSON.parse(json), (_, value) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+
 export interface StudyTransport {
   load(userId: string): Promise<StoredSnapshot>;
   save(userId: string, snapshot: StudySnapshot, revision: number): Promise<number>;
@@ -31,12 +42,15 @@ export class StudyPersistence {
   private blocked: string | null = null;
   private revision = 0;
   private lastCloud = '';
+  private pendingJson = '';
   private latestLocal = '';
+  private localWrite: Promise<boolean> = Promise.resolve(false);
+  private conflict = false;
   private sequence = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly key: string;
 
-  constructor(readonly userId: string, private transport: StudyTransport, private storage: Storage | null, writerId: string) {
+  constructor(readonly userId: string, private transport: StudyTransport, private storage: Storage | null, writerId: string, private cache?: CacheWrite) {
     this.key = `neurostudy_data:${userId}:${writerId}`;
   }
 
@@ -54,45 +68,76 @@ export class StudyPersistence {
     return snapshot;
   }
 
-  backup(snapshot: StudySnapshot): boolean {
-    if (!this.ready || this.disposed) return false;
-    const json = serialize(parseSnapshot(snapshot));
-    if (json === this.lastCloud && !this.latestLocal) return true;
-    try {
+  // Each tab owns one pending record. Never acknowledge a write before its transaction commits.
+  private writeLocal(copy: StudySnapshot, pending: boolean) {
+    const value = { ...copy, userId: this.userId, schemaVersion: 1, updatedAt: Date.now(),
+      baseRevision: this.revision, pending };
+    const fallback = () => {
       if (!this.storage) return false;
-      this.storage.setItem(this.key, JSON.stringify({ ...snapshot, userId: this.userId, schemaVersion: 1,
-        baseRevision: this.revision, updatedAt: Date.now(), pending: true }));
-      this.latestLocal = json;
-      return true;
-    } catch { return false; }
+      try { this.storage.setItem(this.key, JSON.stringify(value)); return true; }
+      catch { return false; }
+    };
+    if (!this.cache) return Promise.resolve(fallback());
+    return this.cache(this.key, value).then(() => true, () => pending && fallback());
   }
 
-  save(snapshot: StudySnapshot): Promise<SaveResult> {
+  backup(snapshot: StudySnapshot): Promise<boolean> {
+    if (!this.ready || this.disposed) return Promise.resolve(false);
+    const json = serialize(parseSnapshot(snapshot));
+    if (json === this.latestLocal) return this.localWrite;
+    this.latestLocal = json;
+    const write = this.writeLocal(JSON.parse(json), true);
+    this.localWrite = write;
+    void write.then(ok => { if (!ok && this.localWrite === write) this.latestLocal = ''; });
+    return write;
+  }
+
+  save(snapshot: StudySnapshot, retry = false): Promise<SaveResult> {
     if (!this.ready || this.disposed) return Promise.resolve({ localSaved: false, cloudSaved: false, error: 'Estudos ainda não carregados nesta conta.' });
-    const copy = JSON.parse(serialize(parseSnapshot(snapshot))) as StudySnapshot;
-    const json = serialize(copy);
-    const localSaved = this.backup(copy);
+    const json = serialize(parseSnapshot(snapshot));
+    const copy = JSON.parse(json) as StudySnapshot;
+    const local = this.backup(copy);
     const sequence = ++this.sequence;
     const run = async (): Promise<SaveResult> => {
-      if (this.disposed) return { localSaved, cloudSaved: false, error: 'Sessão encerrada.' };
-      if (this.blocked) return { localSaved, cloudSaved: false, error: this.blocked };
+      const failed = async (error: string, retryable = false) =>
+        ({ localSaved: await local, cloudSaved: false, error, retryable });
+      if (this.disposed) return failed('Sessão encerrada.');
+      if (this.blocked && (!retry || this.conflict)) return failed(this.blocked, !this.conflict);
       try {
-        if (json !== this.lastCloud) {
-          this.revision = await this.transport.save(this.userId, copy, this.revision);
-          this.lastCloud = json;
+        if (this.blocked) {
+          const remote = await this.transport.load(this.userId);
+          if (this.disposed || sequence !== this.sequence) return failed('Tentativa cancelada.', true);
+          const actual = canonical(serialize(parseSnapshot(remote)));
+          // An uncertain request may already have committed. Accept only that exact
+          // revision or our unchanged base; every subsequent write still uses CAS.
+          if (remote.revision === this.revision + 1 && this.pendingJson && actual === canonical(this.pendingJson)) {
+            this.revision = remote.revision;
+            this.lastCloud = this.pendingJson;
+          } else if (remote.revision !== this.revision || actual !== canonical(this.lastCloud)) {
+            throw new StudyConflict('Há outra versão na nuvem.');
+          }
+          this.blocked = null;
+          this.pendingJson = '';
         }
-        // An older response must not replace a newer pending local edit.
-        if (!this.disposed && sequence === this.sequence && this.latestLocal === json && this.storage) {
-          try {
-            this.storage.setItem(this.key, JSON.stringify({ ...copy, userId: this.userId, schemaVersion: 1,
-              baseRevision: this.revision, updatedAt: Date.now(), pending: false }));
-          } catch { /* The pending copy is still recoverable. */ }
+        if (json !== this.lastCloud) {
+          this.pendingJson = json;
+          const revision = await this.transport.save(this.userId, copy, this.revision);
+          if (revision !== this.revision && revision !== this.revision + 1) throw new Error('Versão inesperada.');
+          this.revision = revision;
+          this.lastCloud = json;
+          this.pendingJson = '';
+        }
+        const localSaved = await local;
+        if (localSaved && sequence === this.sequence && this.latestLocal === json && !this.disposed) {
+          await this.writeLocal(copy, false);
         }
         return { localSaved, cloudSaved: true };
       } catch (error) {
-        // A timeout may have committed remotely. Reload before any further write.
-        this.blocked = `${errorMessage(error)} Baixe sua cópia e reabra os estudos para comparar as versões.`;
-        return { localSaved, cloudSaved: false, error: this.blocked };
+        this.conflict = error instanceof StudyConflict;
+        this.blocked = errorMessage(error) + (this.conflict
+          ? ' Baixe uma cópia antes de reabrir e comparar as versões.'
+          : ' A sincronização será repetida após conferir a versão da nuvem.');
+        return failed(this.blocked, !this.conflict);
       }
     };
     const result = this.queue.then(run);

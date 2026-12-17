@@ -74,6 +74,7 @@ export const PdfThumbnailGrid: React.FC<PdfThumbnailGridProps> = ({
                 canvas.height = viewport.height;
 
                 await page.render({
+                    canvas,
                     canvasContext: context,
                     viewport: viewport
                 }).promise;

@@ -3,6 +3,7 @@ import { InputType, ProcessingState, StudyGuide, StudySession, Folder, StudySour
 import { generateStudyGuide, generateSlides, generateQuiz, generateFlashcards, uploadFileForTranscription, transcribeMedia, isUsageLimitError } from './services/geminiService';
 import { createStudySession, downloadStudyBackup, isCloudMode } from './services/storage';
 import { importAsCopies, type StudyPersistence, type StudySnapshot } from './services/studyPersistence';
+import { visibleLibrary, validDestination, splitStudy, withGeneratedGuide, withoutFolder } from './services/studyLibrary';
 import { StudyBackups } from './components/StudyBackups';
 import { hasCompletedOnboarding, loadProfile } from './services/userProfileService';
 import { ResultsView } from './components/ResultsView';
@@ -45,6 +46,7 @@ const REVIEW_NOTIFICATION_STORAGE_KEY = 'neurostudy_review_notifications_v1';
 
 type SaveStatus = {
     state: 'idle' | 'saving' | 'saved' | 'error';
+    retryable?: boolean;
     message?: string;
     updatedAt?: number;
 };
@@ -156,6 +158,9 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     const sessionRef = useRef<StudyPersistence | null>(null);
     const [dataLoading, setDataLoading] = useState(true);
     const [loadError, setLoadError] = useState('');
+    const retryCount = useRef(0);
+    const activeIdRef = useRef(activeStudyId);
+    useLayoutEffect(() => { activeIdRef.current = activeStudyId; }, [activeStudyId]);
     const saveSequenceRef = useRef(0);
     const hasLoadedRef = useRef<boolean>(false); // Flag para prevenir save antes do load
     const studiesRef = useRef<StudySession[]>([]);
@@ -164,30 +169,42 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     const bookInputRef = useRef<HTMLInputElement>(null);
     const notifiedReviewKeysRef = useRef<Record<string, string>>({});
 
-    const persistSnapshot = async (nextStudies = studiesRef.current, nextFolders = foldersRef.current, reason: 'auto' | 'critical' = 'auto') => {
+    const persistSnapshot = async (nextStudies = studiesRef.current, nextFolders = foldersRef.current, reason: 'auto' | 'critical' | 'retry' = 'auto') => {
         const session = sessionRef.current;
         if (!hasLoadedRef.current || !session || session.userId !== user?.id) return;
         const sequence = ++saveSequenceRef.current;
         setSaveStatus({ state: 'saving', message: 'Salvando estudo...', updatedAt: Date.now() });
-        const result = await session.save({ studies: nextStudies, folders: nextFolders });
+        let result;
+        try {
+            result = await session.save({ studies: nextStudies, folders: nextFolders }, reason === 'retry');
+        } catch {
+            result = { localSaved: false, cloudSaved: false, retryable: false, error: 'Dados inválidos. Baixe uma cópia agora.' };
+        }
         if (sessionRef.current !== session || sequence !== saveSequenceRef.current) return;
 
         if (result.cloudSaved) {
+            retryCount.current = 0;
             setSaveStatus({ state: 'saved', message: 'Salvo na nuvem', updatedAt: Date.now() });
             return;
         }
 
-        if (result.localSaved) {
-            setSaveStatus({
-                state: 'error',
-                message: `Backup local salvo, mas a nuvem falhou${result.error ? `: ${result.error}` : '.'}`,
-                updatedAt: Date.now()
-            });
-            return;
-        }
-
-        setSaveStatus({ state: 'error', message: result.error || 'Falha ao salvar estudo.', updatedAt: Date.now() });
+        setSaveStatus({ state: 'error', retryable: result.retryable, updatedAt: Date.now(),
+            message: (result.localSaved ? 'Cópia local salva. ' : 'Sem cópia local desta edição! Baixe agora antes de sair. ') + result.error });
     };
+
+    useEffect(() => {
+        if (!saveStatus.retryable || saveStatus.state !== 'error') return;
+        const session = sessionRef.current;
+        const sequence = saveSequenceRef.current;
+        const retry = () => {
+            if (sessionRef.current !== session || sequence !== saveSequenceRef.current) return;
+            retryCount.current += 1;
+            void persistSnapshot(studiesRef.current, foldersRef.current, 'retry');
+        };
+        const timer = window.setTimeout(retry, Math.min(60000, 2500 * 2 ** Math.min(5, retryCount.current)));
+        window.addEventListener('online', retry);
+        return () => { window.clearTimeout(timer); window.removeEventListener('online', retry); };
+    }, [saveStatus]);
 
     const setStudiesAndPersist = (nextStudies: StudySession[], reason: 'auto' | 'critical' = 'critical') => {
         studiesRef.current = nextStudies;
@@ -265,34 +282,33 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         };
     }, [user?.id]);
 
-    useEffect(() => {
-        studiesRef.current = studies;
-    }, [studies]);
-
-    useEffect(() => {
-        foldersRef.current = folders;
-    }, [folders]);
-
     useLayoutEffect(() => {
         const session = sessionRef.current;
         if (!hasLoadedRef.current || !session || session.userId !== user?.id) return;
-        ++saveSequenceRef.current; // A response for an older edit cannot show "saved".
-        const localSaved = session.backup({ studies, folders });
-        setSaveStatus({ state: 'saving', message: localSaved ? 'Sincronizando estudos...' : 'Sem espaço para cópia local; salvando na nuvem...' });
-        const timer = setTimeout(() => { void persistSnapshot(studies, folders, 'auto'); }, 800);
+        // Loading and critical saves already assigned both refs. Only debounce other edits.
+        if (studiesRef.current === studies && foldersRef.current === folders) return;
+        studiesRef.current = studies;
+        foldersRef.current = folders;
+        const sequence = ++saveSequenceRef.current;
+        setSaveStatus({ state: 'saving', message: 'Sincronizando estudos...' });
+        void session.backup({ studies, folders }).then(saved => {
+            if (!saved && session === sessionRef.current && sequence === saveSequenceRef.current)
+                setSaveStatus({ state: 'saving', message: 'Sem cópia local. Aguarde a nuvem.' });
+        });
+        const timer = setTimeout(() => { void persistSnapshot(studies, folders, 'auto'); }, 500);
         return () => clearTimeout(timer);
     }, [studies, folders, user?.id]);
 
     useEffect(() => {
         const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-            if (saveStatus.state !== 'saving' && saveStatus.state !== 'error') return;
+            if (!processingState.isLoading && saveStatus.state !== 'saving' && saveStatus.state !== 'error') return;
             event.preventDefault();
             event.returnValue = '';
         };
 
         window.addEventListener('beforeunload', handleBeforeUnload);
         return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-    }, [saveStatus.state]);
+    }, [saveStatus.state, processingState.isLoading]);
 
     useEffect(() => {
         if (!settings.notifications.reviewReminders) return;
@@ -325,7 +341,6 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 const notification = new Notification('Revisão do NeuroStudy', {
                     body: `${title} está na Central das Revisões. Clique para abrir o roteiro.`,
                     tag: `neurostudy-review-${study.id}-${reviewDateKey}`,
-                    renotify: false
                 });
                 notification.onclick = () => {
                     window.focus();
@@ -383,6 +398,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         </div>;
     }
 
+    const library = visibleLibrary({ studies, folders });
     const restoreCopies = (recovered: StudySnapshot) => {
         const merged = importAsCopies({ studies: studiesRef.current, folders: foldersRef.current }, recovered);
         studiesRef.current = merged.studies;
@@ -397,8 +413,9 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         <p>{saveStatus.message}</p>
         <div className="flex flex-wrap gap-4 mt-2">
             <button className="underline font-bold" onClick={() => downloadStudyBackup({ studies: studiesRef.current, folders: foldersRef.current }, user.id)}>Baixar cópia atual</button>
+            {saveStatus.retryable && <button className="underline" onClick={() => void persistSnapshot(studiesRef.current, foldersRef.current, 'retry')}>Tentar sincronizar agora</button>}
             <button className="underline" onClick={() => {
-                if (window.confirm('Guarde uma cópia antes de continuar. Reabrir carrega a versão da nuvem; suas cópias locais permanecem em Backups. Continuar?')) onReload();
+                if (window.confirm('Guarde uma cópia antes de continuar. Reabrir carrega a versão da nuvem. Edições sem cópia local serão perdidas. Continuar?')) onReload();
             }}>Reabrir estudos da nuvem</button>
         </div>
     </div>;
@@ -472,53 +489,10 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         const sources = activeStudy.sources;
         if (sources.length < 2) return;
 
-        const sorted = [...sources].sort((a, b) => getSourceTextLength(b) - getSourceTextLength(a));
-        const groupA: StudySource[] = [];
-        const groupB: StudySource[] = [];
-        let totalA = 0;
-        let totalB = 0;
-
-        sorted.forEach((source) => {
-            const size = getSourceTextLength(source);
-            if (totalA <= totalB) {
-                groupA.push(source);
-                totalA += size;
-            } else {
-                groupB.push(source);
-                totalB += size;
-            }
-        });
-
-        if (groupA.length === 0 || groupB.length === 0) return;
-
-        const newPrimaryId = groupB[0]?.id;
-        const newStudy: StudySession = {
-            ...activeStudy,
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            title: `${activeStudy.title} (Parte 2)`,
-            sources: groupB.map((source) => ({ ...source, isPrimary: source.id === newPrimaryId })),
-            guide: null,
-            slides: null,
-            quiz: null,
-            flashcards: null,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-        };
-
-        const nextStudies = studiesRef.current.map((study) => {
-            if (study.id !== activeStudy.id) return study;
-            const primaryId = groupA[0]?.id;
-            return {
-                ...study,
-                sources: groupA.map((source) => ({ ...source, isPrimary: source.id === primaryId })),
-                guide: null,
-                slides: null,
-                quiz: null,
-                flashcards: null,
-                updatedAt: Date.now()
-            };
-        }).concat(newStudy);
-        setStudiesAndPersist(nextStudies, 'critical');
+        const parts = splitStudy(activeStudy, getSourceTextLength);
+        if (!parts.length) return;
+        setStudiesAndPersist([...studiesRef.current, ...parts]);
+        setActiveStudyId(parts[0].id);
         setActiveTab('sources');
         closeUsageLimitModal();
     };
@@ -546,7 +520,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     const handleGoToHome = () => { setIsMobileMenuOpen(false); setActiveStudyId(null); setView('landing'); };
 
     const createFolder = (name: string, parentId?: string, description?: string) => {
-        const newFolder: Folder = { id: Date.now().toString(), name, parentId };
+        const newFolder: Folder = { id: crypto.randomUUID(), name, parentId };
         if (description && description.trim().length > 0) {
             newFolder.description = description.trim();
         }
@@ -596,26 +570,34 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         return context || undefined;
     };
 
+    const canDelete = () => {
+        if (saveStatus.state === 'error' || saveStatus.state === 'saving' || processingState.isLoading) {
+            alert('Aguarde a conclusão da geração e da sincronização antes de excluir.');
+            return false;
+        }
+        return true;
+    };
     const deleteFolder = (id: string) => {
-        const idsToDelete = new Set<string>();
-        const collectIds = (fid: string) => {
-            idsToDelete.add(fid);
-            folders.filter(f => f.parentId === fid).forEach(child => collectIds(child.id));
-        };
-        collectIds(id);
-        const nextFolders = foldersRef.current.filter(f => !idsToDelete.has(f.id));
-        const nextStudies = studiesRef.current.filter(s => !idsToDelete.has(s.folderId));
-        foldersRef.current = nextFolders;
-        studiesRef.current = nextStudies;
-        setFolders(nextFolders);
-        setStudies(nextStudies);
-        void persistSnapshot(nextStudies, nextFolders, 'critical');
-        if (activeStudy?.folderId && idsToDelete.has(activeStudy.folderId)) setActiveStudyId(null);
+        const current = { studies: studiesRef.current, folders: foldersRef.current };
+        const folder = current.folders.find(f => f.id === id);
+        if (!folder || !canDelete()) return;
+        const next = withoutFolder(current, id);
+        if (!window.confirm('Mover “' + folder.name + '” para a lixeira por 30 dias? Inclui ' +
+            (current.folders.length - next.folders.length - 1) + ' subpasta(s) e ' +
+            (current.studies.length - next.studies.length) + ' estudo(s).')) return;
+        foldersRef.current = next.folders;
+        setFolders(next.folders);
+        setStudiesAndPersist(next.studies);
+        if (!next.studies.some(s => s.id === activeStudyId)) setActiveStudyId(null);
+        if (!validDestination(next.folders, targetFolderId)) setTargetFolderId('root-neuro');
     };
     const moveFolder = (folderId: string, targetParentId: string | undefined) => {
-        if (folderId === targetParentId) return;
-        const nextFolders = foldersRef.current.map(f => f.id === folderId ? { ...f, parentId: targetParentId } : f);
-        setFoldersAndPersist(nextFolders, 'critical');
+        const target = targetParentId ?? 'root-neuro';
+        if (!validDestination(foldersRef.current, target, folderId)) {
+            alert('Escolha uma pasta fora desta árvore. Uma pasta não pode ficar dentro de si mesma ou de uma subpasta.');
+            return;
+        }
+        setFoldersAndPersist(foldersRef.current.map(f => f.id === folderId ? { ...f, parentId: target } : f));
     };
     const moveStudy = (studyId: string, targetFolderId: string) => {
         const nextStudies = studiesRef.current.map(s => s.id === studyId ? { ...s, folderId: targetFolderId, updatedAt: Date.now() } : s);
@@ -630,7 +612,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         }
 
         const newStudy: StudySession = {
-            id: Date.now().toString(), folderId, title, sources: [], mode, isBook,
+            id: crypto.randomUUID(), folderId, title, sources: [], mode, isBook,
             guide: null, slides: null, quiz: null, flashcards: null, createdAt: Date.now(), updatedAt: Date.now(),
             reviewStep: 0
         };
@@ -642,6 +624,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     };
 
     const deleteStudy = (id: string) => {
+        const target = studiesRef.current.find(s => s.id === id);
+        if (!target || !canDelete() || !window.confirm('Mover “' + target.title + '” para a lixeira por 30 dias?')) return;
         const nextStudies = studiesRef.current.filter(s => s.id !== id);
         setStudiesAndPersist(nextStudies, 'critical');
         if (activeStudyId === id) setActiveStudyId(null);
@@ -766,7 +750,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             }
         }
         const isFirstSource = (!activeStudy?.sources || activeStudy.sources.length === 0);
-        const newSource: StudySource = { id: Date.now().toString(), type: finalType, name, content, textContent, durationMinutes, mimeType, dateAdded: Date.now(), isPrimary: isFirstSource };
+        const newSource: StudySource = { id: crypto.randomUUID(), type: finalType, name, content, textContent, durationMinutes, mimeType, dateAdded: Date.now(), isPrimary: isFirstSource };
         const nextStudies = studiesRef.current.map(s => {
             if (s.id === activeStudyId) return { ...s, sources: [...s.sources, newSource], updatedAt: Date.now() };
             return s;
@@ -795,7 +779,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             return;
         }
         const newSource: StudySource = {
-            id: Date.now().toString(), type, name, content, textContent: content, mimeType: 'text/plain', dateAdded: Date.now()
+            id: crypto.randomUUID(), type, name, content, textContent: content, mimeType: 'text/plain', dateAdded: Date.now()
         };
         const nextStudies = studiesRef.current.map(s => {
             if (s.id === activeStudyId) return { ...s, sources: [...s.sources, newSource], updatedAt: Date.now() };
@@ -900,7 +884,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             if (type === InputType.DOI) name = 'DOI Link'; else if (type === InputType.URL) name = 'Website Link'; else name = 'Texto Colado';
         }
 
-        const newSource: StudySource = { id: Date.now().toString(), type: quickSourceType, name, content: sourceContent, textContent, durationMinutes, mimeType, dateAdded: Date.now(), isPrimary: true, pdfPageSelection };
+        const newSource: StudySource = { id: crypto.randomUUID(), type: quickSourceType, name, content: sourceContent, textContent, durationMinutes, mimeType, dateAdded: Date.now(), isPrimary: true, pdfPageSelection };
         const nextStudies = studiesRef.current.map(s => {
             if (s.id === newStudy.id) return { ...s, sources: [newSource], updatedAt: Date.now() };
             return s;
@@ -995,7 +979,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
         const isFirstSource = (!activeStudy.sources || activeStudy.sources.length === 0);
         const newSource: StudySource = {
-            id: Date.now().toString(),
+            id: crypto.randomUUID(),
             type: InputType.PDF,
             name: fileToProcess.name,
             content: base64Content,
@@ -1052,6 +1036,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
     const handleGenerateGuideForStudy = async (studyId: string, sources: StudySource[], mode: StudyMode, isBook: boolean, moduleContext?: string) => {
         // ADMIN BYPASS
+        const original = studiesRef.current.find(s => s.id === studyId);
+        if (!original || !hasLoadedRef.current) return;
         const roadmapCheck = canPerformAction(planName, usage, sources, 'roadmap', { isAdmin });
 
         if (!roadmapCheck.allowed) {
@@ -1081,10 +1067,14 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             const guide = await generateStudyGuide(sources, mode, isBinary, isBook, moduleContext);
 
             clearTimeout(progressTimer);
-            const nextStudies = studiesRef.current.map(s => s.id === studyId ? { ...s, guide, updatedAt: Date.now() } : s);
-            setStudiesAndPersist(nextStudies, 'critical');
+            if (!hasLoadedRef.current) return;
+            const generated = withGeneratedGuide(studiesRef.current, original, guide);
+            setStudiesAndPersist(generated.studies);
             setProcessingState({ isLoading: false, error: null, step: 'idle' });
-            setActiveTab('guide');
+            if (activeIdRef.current === studyId) {
+                setActiveStudyId(generated.result.id);
+                setActiveTab('guide');
+            }
         } catch (err: any) {
             if (isUsageLimitError(err)) {
                 openUsageLimitModal(err.reason as LimitReason);
@@ -1105,6 +1095,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             return;
         }
 
+        if ((activeStudy.guide || activeStudy.quiz || activeStudy.slides || activeStudy.flashcards) &&
+            !window.confirm('Gerar em uma nova versão? O estudo atual e suas atividades serão mantidos.')) return;
         const folderContext = getFolderModuleContext(activeStudy.folderId);
         await handleGenerateGuideForStudy(activeStudy.id, activeStudy.sources, activeStudy.mode, activeStudy.isBook || false, folderContext);
     };
@@ -1267,7 +1259,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             permission = await Notification.requestPermission();
         }
         if (permission === 'granted' && !settings.notifications.reviewReminders) {
-            updateSettings({ notifications: { reviewReminders: true } });
+            updateSettings({ notifications: { ...settings.notifications, reviewReminders: true } });
         }
     };
 
@@ -1396,7 +1388,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     return (
         <div className="flex h-screen bg-paper dark:bg-stone-900 font-sans text-ink dark:text-stone-100 overflow-hidden animate-in fade-in duration-500">
             <Sidebar
-                folders={folders} studies={studies} activeStudyId={activeStudyId}
+                folders={library.folders} studies={library.studies} activeStudyId={activeStudyId}
+                pendingChanges={saveStatus.state === 'saving' || saveStatus.state === 'error' || processingState.isLoading}
                 onSelectStudy={setActiveStudyId} onCreateFolder={createFolder}
                 onRenameFolder={renameFolder} onCreateStudy={createStudy}
                 onDeleteStudy={deleteStudy} onDeleteFolder={deleteFolder}
