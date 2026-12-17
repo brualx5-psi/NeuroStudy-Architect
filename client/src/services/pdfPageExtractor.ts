@@ -34,7 +34,7 @@ export const extractPdfPages = async (pdfFile: File, pageNumbers: number[]): Pro
     const newPdfBytes = await newPdf.save();
 
     // Cria novo File
-    const blob = new Blob([newPdfBytes], { type: 'application/pdf' });
+    const blob = new Blob([new Uint8Array(newPdfBytes)], { type: 'application/pdf' });
     const newFileName = pdfFile.name.replace('.pdf', `_p${pageNumbers[0]}-${pageNumbers[pageNumbers.length - 1]}.pdf`);
 
     return new File([blob], newFileName, { type: 'application/pdf' });

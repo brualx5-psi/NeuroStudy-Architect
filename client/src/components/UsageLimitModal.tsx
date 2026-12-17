@@ -17,7 +17,7 @@ const getContentForReason = (reason: LimitReason | null) => {
     case 'roadmap_too_large':
       return {
         title: '📚 Este estudo ficou grande demais.',
-        message: 'Divida em 2 roteiros para manter qualidade e velocidade.',
+        message: 'Crie duas partes menores. O estudo original e suas atividades serão preservados.',
         actions: ['split', 'remove', 'close'],
         closeLabel: 'Entendi'
       };

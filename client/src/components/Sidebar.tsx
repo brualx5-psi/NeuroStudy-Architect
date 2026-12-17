@@ -22,6 +22,7 @@ interface SidebarProps {
   onFolderExam: (folderId: string) => void;
   onRequestNewStudy: (folderId: string) => void;
   onGoToHome: () => void;
+  pendingChanges?: boolean;
   isOpen?: boolean;
   onClose?: () => void;
 }
@@ -42,6 +43,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onFolderExam,
   onRequestNewStudy,
   onGoToHome,
+  pendingChanges,
   isOpen = false,
   onClose
 }) => {
@@ -485,7 +487,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Sair button - icon only when collapsed */}
           <button
             onClick={() => {
-              if (confirm('Deseja sair da sua conta?')) {
+              if (confirm(pendingChanges ? 'Há tarefas ou alterações pendentes. Sair agora pode perder dados. Já baixou uma cópia e deseja sair?' : 'Deseja sair da sua conta?')) {
                 signOut();
               }
             }}

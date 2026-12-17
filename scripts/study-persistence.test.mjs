@@ -142,6 +142,7 @@ test('Postgres: RLS, versões, histórico, perfil e exclusão', async () => {
       insert into public.user_data(user_id, content) values ('${a}', '{"studies":[{"id":"original"}],"folders":[],"profile":{"name":"A"}}'), ('${b}', '{"studies":[],"folders":[]}');
     `);
     await db.exec(readFileSync('supabase/migrations/20261020225405_protect_study_persistence.sql', 'utf8'));
+    await db.exec(readFileSync('supabase/migrations/20261217191200_study_trash.sql', 'utf8'));
     await db.exec(`set role authenticated; set request.jwt.claim.sub = '${a}'; set request.jwt.claim.role = 'authenticated';`);
     assert.equal((await db.query('select * from public.user_data')).rows.length, 1, 'broad legacy policy is constrained');
     assert.equal((await db.query('select * from public.study_history')).rows.length, 1);
@@ -164,7 +165,94 @@ test('Postgres: RLS, versões, histórico, perfil e exclusão', async () => {
     await assert.rejects(save(2, [{ id: 'duplicate' }, { id: 'duplicate' }]), /duplicate/);
     for (let revision = 2; revision < 55; revision++) await save(revision, [{ id: `study-${revision}` }]);
     assert.equal((await db.query('select count(*)::int as count from public.study_history')).rows[0].count, 50);
+    const trash = await db.query('select * from public.study_trash order by revision');
+    assert.equal(trash.rows[0].content.studies[0].id, 'original', 'trash survives history rotation');
+    assert.equal(trash.rows[1].content.studies[0].id, 'new');
+    await assert.rejects(db.exec('delete from public.study_trash'), /permission denied/);
+    await db.exec(`set request.jwt.claim.sub = '${b}'`);
+    assert.equal((await db.query('select * from public.study_trash')).rows.length, 0);
+    await db.exec(`reset role; update public.study_trash set deleted_at = now() - interval '31 days';
+      set role authenticated; set request.jwt.claim.sub = '${a}';`);
+    assert.equal((await db.query('select * from public.study_trash')).rows.length, 0);
+    await db.query('select public.save_study_snapshot($1, 55, $2, $3)', [a, '[{"id":"study-54"}]', '[{"id":"f","name":"Pasta"}]']);
+    await save(56, []);
+    const restored = (await db.query('select * from public.study_trash')).rows;
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].content.folders[0].name,'Pasta');
     await db.exec(`reset role; set role service_role; set request.jwt.claim.role = 'service_role';`);
     assert.equal((await db.query('select public.save_study_snapshot($1, 0, $2, $3) as revision', [b, '[{"id":"extension"}]', '[]'])).rows[0].revision, 1);
   } finally { await db.close(); }
+});
+
+test('a rede volta e a última edição sincroniza após releitura', async () => {
+  const cloud = server(), real = cloud.save;
+  const session = new StudyPersistence('a',cloud,null,'one');
+  await session.load();
+  cloud.save = async () => { throw Error('offline'); };
+  assert((await session.save(snapshot('fonte'))).retryable);
+  cloud.save = real;
+  assert((await session.save(snapshot('roteiro'),true)).cloudSaved);
+  assert.equal((await cloud.load()).studies[0].title, 'roteiro');
+});
+
+test('confirma resposta perdida sem duplicar e respeita alterações de outra aba', async () => {
+  const cloud = server(), real = cloud.save;
+  const session = new StudyPersistence('a',cloud,null,'one');
+  await session.load();
+  cloud.save = async (...args) => { await real(...args); throw Error('timeout'); };
+  await session.save(snapshot('A'));
+  cloud.save = real;
+  assert((await session.save(snapshot('A'),true)).cloudSaved);
+  assert.equal(cloud.calls.length,1);
+  cloud.save = async () => { throw Error('offline'); };
+  await session.save(snapshot('B'));
+  await real('a',snapshot('outra aba'),1);
+  cloud.save = real;
+  const conflict = await session.save(snapshot('B'),true);
+  assert(!conflict.cloudSaved && !conflict.retryable);
+  assert(!(await session.save(snapshot('B'),true)).cloudSaved);
+  assert.equal((await cloud.load()).studies[0].title,'outra aba');
+});
+
+test('falha local não atrapalha a nuvem e cópia grande aguarda confirmação do cache', async () => {
+  const cloud = server(), cache = new Map();
+  cloud.save = async () => { throw Error('offline'); };
+  const session = new StudyPersistence('a',cloud,null,'one',async (key,value) => cache.set(key,value));
+  await session.load();
+  const doc = snapshot('PDF');
+  doc.studies[0].sources.push({content:'x'.repeat(6*1024*1024)});
+  const result = await session.save(doc);
+  assert(result.localSaved && !result.cloudSaved);
+  assert.deepEqual(cache.get('neurostudy_data:a:one').studies,doc.studies);
+  const other = new StudyPersistence('a',server(),null,'two',async () => { throw Error('quota'); });
+  await other.load();
+  const saved = await other.save(snapshot('menor'));
+  assert(saved.cloudSaved && !saved.localSaved);
+});
+
+const libraryCode = await transform(readFileSync('client/src/services/studyLibrary.ts','utf8'), {loader:'ts',format:'esm'});
+const library = await import('data:text/javascript;base64,' + Buffer.from(libraryCode.code).toString('base64'));
+test('divisão e regeneração preservam o original e suas atividades', () => {
+  const study = { ...snapshot('Meu estudo').studies[0], sources:[{id:'x'},{id:'y'}],
+    guide:{title:'Antes'}, quiz:[1], slides:[2], flashcards:[3], nextReviewDate:1 };
+  const before = structuredClone(study);
+  const parts = library.splitStudy(study, () => 0);
+  assert.equal(parts.length,2);
+  assert.equal(new Set([study,...parts].map(s=>s.id)).size,3);
+  assert(parts.every(p=>p.sources[0].isPrimary && !p.guide && !p.nextReviewDate));
+  const next = library.withGeneratedGuide([study], study, {title:'Depois'});
+  assert.equal(next.studies.length,2);
+  assert.deepEqual(next.studies[0],before);
+  assert.equal(next.result.guide.title,'Depois');
+});
+
+test('bloqueia ciclos, mostra órfãos sem alterar a nuvem e remove subpastas com segurança', () => {
+  const data = snapshot('Estudo');
+  data.folders.push({id:'sub',name:'Sub',parentId:'folder'});
+  assert(!library.validDestination(data.folders,'sub','folder'));
+  data.folders[0].parentId = 'sub';
+  const projected = library.visibleLibrary(data);
+  assert.equal(projected.folders[0].parentId,'root-neuro');
+  assert.equal(data.folders[0].parentId,'sub');
+  assert.deepEqual(library.withoutFolder(data,'folder'),empty());
 });
