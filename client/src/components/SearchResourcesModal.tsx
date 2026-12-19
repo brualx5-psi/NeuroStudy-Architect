@@ -763,7 +763,10 @@ IMPORTANTE:
                             console.error('Erro ao parsear resposta da IA:', parseError);
                             // Fallback para OpenAlex se falhar
                             const fallbackResponse = await fetch(`https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=20&sort=cited_by_count:desc`);
-                            if (!fallbackResponse.ok) throw new Error(`OpenAlex HTTP ${fallbackResponse.status}`);
+                            if (!fallbackResponse.ok) {
+                                console.warn('[research.openalex]', fallbackResponse.status);
+                                throw parseError;
+                            }
                             const fallbackData = await fallbackResponse.json();
                             if (fallbackData.results) {
                                 const formatted: SearchResult[] = fallbackData.results.map((item: any) => {

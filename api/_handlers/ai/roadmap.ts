@@ -1,3 +1,4 @@
+import { buildProviderLimitPayload } from '../../_lib/providerLimits.js';
 import { getAuthContext } from '../../_lib/auth.js';
 import { buildLimitResponse } from '../../_lib/limitResponses.js';
 import { getClientIp, readJson, sendJson } from '../../_lib/http.js';
@@ -142,6 +143,9 @@ export default async function handler(req: any, res: any) {
     });
   } catch (error: any) {
     console.error('[roadmap] Gemini error:', error?.message);
-    return sendJson(res, 500, { error: 'gemini_error', message: error?.message || 'Erro ao gerar roteiro' });
+    const providerLimit = buildProviderLimitPayload(error);
+    if (providerLimit) return sendJson(res, providerLimit.status, providerLimit.body);
+    if (error?.message === 'Gemini timeout') return sendJson(res, 504, { error: 'generation_timeout' });
+    return sendJson(res, 502, { error: 'gemini_error' });
   }
 }
