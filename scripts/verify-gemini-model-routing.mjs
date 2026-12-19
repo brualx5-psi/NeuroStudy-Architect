@@ -1,47 +1,83 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
 
-const gemini = readFileSync('api/_lib/gemini.ts', 'utf8');
+const { outputFiles } = await build({
+  entryPoints: ['api/_lib/gemini.ts'],
+  bundle: true,
+  write: false,
+  platform: 'node',
+  format: 'cjs',
+  plugins: [{
+    name: 'gemini-routing-test',
+    setup(builder) {
+      builder.onResolve({ filter: /^(@google\/genai|\.\/supabase\.js)$/ }, ({ path }) =>
+        ({ path, namespace: 'test' }));
+      builder.onLoad({ filter: /.*/, namespace: 'test' }, ({ path }) => ({
+        contents: path === '@google/genai' ? `
+          export const Type = new Proxy({}, { get: (_, key) => key });
+          export class GoogleGenAI {
+            constructor(options) {
+              this.models = { generateContent: request => testVertex(options, request) };
+            }
+          }
+        ` : 'export const getSupabaseAdmin = () => null;',
+      }));
+    },
+  }],
+});
 
-const requiredSnippets = [
-  "flash: process.env.GEMINI_MODEL_FLASH || 'gemini-2.5-flash'",
-  "pro: process.env.GEMINI_MODEL_PRO || 'gemini-2.5-pro'",
-  "experimental: process.env.GEMINI_MODEL_EXPERIMENTAL || 'gemini-3.1-pro-preview'",
-  "const MODEL_PRO_FALLBACK = process.env.GEMINI_MODEL_PRO_FALLBACK || 'gemini-2.5-pro'",
-  "const GEMINI_3_VERTEX_LOCATION = process.env.GEMINI_3_VERTEX_LOCATION || process.env.GEMINI_PREVIEW_VERTEX_LOCATION || 'global'",
-  "const GEMINI_3_API_VERSION = process.env.GEMINI_3_API_VERSION || process.env.GEMINI_PREVIEW_API_VERSION || 'v1beta'",
-  'const getVertexLocationForModel = (model: string) =>',
-  'if (isGemini3Model(model)) return GEMINI_3_VERTEX_LOCATION',
-  'const getApiVersionForModel = (model: string) =>',
-  'const getClient = (location: string = DEFAULT_VERTEX_LOCATION, apiVersion: string = DEFAULT_VERTEX_API_VERSION)',
-  'const vertexClients = new Map<string, GoogleGenAI>()',
-  'const cacheKey = `${project}:${location}:${apiVersion}`',
-  'location=${location} apiVersion=${apiVersion}',
-  'const getModelFallback = (model: string, error: any) =>',
-  'isModelAvailabilityError(error)',
-];
+const loadGemini = new Function('module', 'process', 'testVertex', outputFiles[0].text);
+const calls = [];
 
-const forbiddenSnippets = [
-  "flash: process.env.GEMINI_MODEL_FLASH || 'gemini-2.0-flash'",
-  "pro: process.env.GEMINI_MODEL_PRO || 'gemini-pro-latest'",
-  'const ai = getClient();',
-  'error?.status === 400 ||',
-];
-
-const missing = requiredSnippets.filter((snippet) => !gemini.includes(snippet));
-const forbidden = forbiddenSnippets.filter((snippet) => gemini.includes(snippet));
-
-if (missing.length || forbidden.length) {
-  console.error('Falha na verificação de roteamento Gemini/Vertex.');
-  if (missing.length) {
-    console.error('\nTrechos obrigatórios ausentes:');
-    for (const item of missing) console.error(`- ${item}`);
-  }
-  if (forbidden.length) {
-    console.error('\nTrechos proibidos ainda presentes:');
-    for (const item of forbidden) console.error(`- ${item}`);
-  }
-  process.exit(1);
+function loadWithEnv(env, unavailable = []) {
+  const module = { exports: {} };
+  calls.length = 0;
+  loadGemini(module, {
+    env: { GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_CLOUD_PROJECT: 'neurostudy-routing-test', ...env },
+  }, async ({ location, apiVersion }, request) => {
+    calls.push({ model: request.model, location, apiVersion });
+    assert.equal(request.config.responseMimeType, 'application/json');
+    assert(request.config.responseSchema);
+    if (unavailable.includes(request.model)) {
+      throw Object.assign(new Error('Publisher Model was not found'), { status: 404 });
+    }
+    return { text: JSON.stringify({
+      title: 'Recuperação ativa',
+      subject: 'Aprendizado',
+      overview: 'Tente lembrar antes de reler.',
+      coreConcepts: [],
+      checkpoints: [{ mission: 'Responda de memória.' }],
+    }) };
+  });
+  return module.exports;
 }
 
-console.log('OK: roteamento Gemini/Vertex preparado para 2.5 estável e 3.x global/preview.');
+const source = [{ id: 'source', name: 'Texto de teste', type: 'TEXT', content: 'Recupere a resposta antes de consultar suas anotações.' }];
+
+const defaults = loadWithEnv({});
+const { guide } = await defaults.generateStudyGuide('free', source, 'NORMAL', false);
+assert.equal(guide.checkpoints[0].title, 'Responda de memória');
+assert.deepEqual(calls, [{ model: 'gemini-3.5-flash-lite', location: 'global', apiVersion: 'v1' }]);
+
+const retired = loadWithEnv({
+  GEMINI_MODEL_FLASH: ' models/gemini-2.5-flash ',
+  GEMINI_MODEL_PRO: 'gemini-2.5-pro',
+  GEMINI_MODEL_PRO_LOCATION: 'us-central1',
+  GEMINI_MODEL_PRO_FALLBACK: 'gemini-2.5-pro',
+}, ['gemini-3.5-flash']);
+await retired.generateStudyGuide('pro', source, 'NORMAL', false);
+assert.deepEqual(calls, [
+  { model: 'gemini-3.5-flash', location: 'global', apiVersion: 'v1' },
+  { model: 'gemini-3.1-flash-lite', location: 'global', apiVersion: 'v1' },
+]);
+
+const freeFallback = loadWithEnv({ GEMINI_MODEL_PRO_FALLBACK: 'gemini-3.8-flash' }, ['gemini-3.5-flash-lite']);
+await freeFallback.generateStudyGuide('free', source, 'NORMAL', false);
+assert.deepEqual(calls.map(({ model }) => model), ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+
+const supported = loadWithEnv({ GEMINI_MODEL_PRO: 'models/gemini-3.8-flash', GEMINI_MODEL_PRO_LOCATION: 'us' });
+await supported.generateStudyGuide('pro', source, 'HARD', false);
+assert.deepEqual(calls, [{ model: 'gemini-3.8-flash', location: 'us', apiVersion: 'v1' }]);
+
+console.log('OK: geração com modelos atuais, substituição de IDs aposentados e fallback por plano.');

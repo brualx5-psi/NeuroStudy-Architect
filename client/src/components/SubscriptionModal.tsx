@@ -16,12 +16,8 @@ const askCpfCnpj = async () => {
     alert('CPF/CNPJ inválido. Tente novamente.');
     return null;
   }
-  try {
-    await saveBillingCpfCnpj(cleaned);
-    return cleaned;
-  } catch (e: any) {
-    throw e;
-  }
+  await saveBillingCpfCnpj(cleaned);
+  return cleaned;
 };
 
 type Sku = Parameters<typeof createAsaasCheckout>[0];

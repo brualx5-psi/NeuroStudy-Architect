@@ -4,29 +4,30 @@ import { PLAN_LIMITS, PlanName, TokenTaskType } from './planLimits.js';
 import { getSupabaseAdmin } from './supabase.js';
 import { buildGuideEditContext } from './guideEdit.js';
 
-// Modelos configuráveis via ENV (útil para Vercel)
-// Examples:
-//   GEMINI_MODEL_FLASH=gemini-2.5-flash
-//   GEMINI_MODEL_PRO=gemini-2.5-pro
-//   GEMINI_MODEL_EXPERIMENTAL=gemini-3.1-pro-preview
-//   GEMINI_3_VERTEX_LOCATION=global
-//   GEMINI_3_API_VERSION=v1beta
-//   GEMINI_MODEL_PRO_FALLBACK=gemini-2.5-pro
-//   GEMINI_MODEL_DIAGRAM=models/nano-banana-pro-preview
-// Gemini 3.x Preview exige endpoint global no Vertex; veja getVertexLocationForModel().
+// Keep deployed settings for supported models. Some environments still pin
+// the Gemini 2.5 IDs retired on Vertex in October 2026.
+const normalizeModelName = (model: string) => model.trim().replace(/^models\//, '');
+const isRetiredModel = (model?: string) => Boolean(model && /^gemini-2\.5-(pro|flash|flash-lite)(-001)?$/.test(normalizeModelName(model)));
+const configuredModel = (model: string | undefined, fallback: string) =>
+  model?.trim() && !isRetiredModel(model) ? normalizeModelName(model) : fallback;
+
+const DEFAULT_FLASH_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_PRO_MODEL = 'gemini-3.5-flash';
+const FALLBACK_FLASH_MODEL = 'gemini-3.1-flash-lite';
+
 const MODEL_MAP = {
-  flash: process.env.GEMINI_MODEL_FLASH || 'gemini-2.5-flash',
-  pro: process.env.GEMINI_MODEL_PRO || 'gemini-2.5-pro',
-  router: process.env.GEMINI_MODEL_ROUTER || 'gemini-3.1-flash-lite',
-  experimental: process.env.GEMINI_MODEL_EXPERIMENTAL || 'gemini-3.1-pro-preview',
-  diagram: process.env.GEMINI_MODEL_DIAGRAM || null, // null = usa flash
+  flash: configuredModel(process.env.GEMINI_MODEL_FLASH, DEFAULT_FLASH_MODEL),
+  pro: configuredModel(process.env.GEMINI_MODEL_PRO, DEFAULT_PRO_MODEL),
+  router: configuredModel(process.env.GEMINI_MODEL_ROUTER, FALLBACK_FLASH_MODEL),
+  experimental: configuredModel(process.env.GEMINI_MODEL_EXPERIMENTAL, DEFAULT_PRO_MODEL),
+  diagram: configuredModel(process.env.GEMINI_MODEL_DIAGRAM, '') || null,
 } as const;
 
 const MODEL_FLASH = MODEL_MAP.flash;
 const MODEL_PRO = MODEL_MAP.pro;
 const MODEL_ROUTER = MODEL_MAP.router;
 const MODEL_EXPERIMENTAL = MODEL_MAP.experimental;
-const MODEL_PRO_FALLBACK = process.env.GEMINI_MODEL_PRO_FALLBACK || 'gemini-2.5-pro';
+const MODEL_PRO_FALLBACK = configuredModel(process.env.GEMINI_MODEL_PRO_FALLBACK, FALLBACK_FLASH_MODEL);
 const MODEL_DIAGRAM = process.env.GEMINI_MODEL_DIAGRAM || MODEL_FLASH;
 const VERTEX_MAX_OUTPUT_TOKENS = 65_536;
 
@@ -84,7 +85,7 @@ const parseGoogleAuthOptionsFromEnv = () => {
 const DEFAULT_VERTEX_LOCATION = process.env.GOOGLE_CLOUD_LOCATION || process.env.VERTEX_LOCATION || 'us-central1';
 const DEFAULT_VERTEX_API_VERSION = process.env.GOOGLE_GENAI_API_VERSION || 'v1';
 const GEMINI_3_VERTEX_LOCATION = process.env.GEMINI_3_VERTEX_LOCATION || process.env.GEMINI_PREVIEW_VERTEX_LOCATION || 'global';
-const GEMINI_3_API_VERSION = process.env.GEMINI_3_API_VERSION || process.env.GEMINI_PREVIEW_API_VERSION || 'v1beta';
+const GEMINI_3_API_VERSION = process.env.GEMINI_3_API_VERSION || 'v1';
 const vertexClients = new Map<string, GoogleGenAI>();
 let googleAuthOptionsLoaded = false;
 let cachedGoogleAuthOptions: ReturnType<typeof parseGoogleAuthOptionsFromEnv>;
@@ -97,37 +98,30 @@ const getGoogleAuthOptions = () => {
   return cachedGoogleAuthOptions;
 };
 
-const normalizeModelName = (model: string) => model.replace(/^models\//, '').trim();
-
 const isGemini3Model = (model: string) => normalizeModelName(model).startsWith('gemini-3');
 
 const getSpecificLocationOverride = (model: string) => {
-  const normalized = normalizeModelName(model);
+  const settings = [
+    [MODEL_FLASH, process.env.GEMINI_MODEL_FLASH, process.env.GEMINI_MODEL_FLASH_LOCATION],
+    [MODEL_PRO, process.env.GEMINI_MODEL_PRO, process.env.GEMINI_MODEL_PRO_LOCATION],
+    [MODEL_ROUTER, process.env.GEMINI_MODEL_ROUTER, process.env.GEMINI_MODEL_ROUTER_LOCATION],
+    [MODEL_EXPERIMENTAL, process.env.GEMINI_MODEL_EXPERIMENTAL, process.env.GEMINI_MODEL_EXPERIMENTAL_LOCATION],
+    [MODEL_DIAGRAM, process.env.GEMINI_MODEL_DIAGRAM, process.env.GEMINI_MODEL_DIAGRAM_LOCATION],
+    [MODEL_PRO_FALLBACK, process.env.GEMINI_MODEL_PRO_FALLBACK, process.env.GEMINI_MODEL_PRO_FALLBACK_LOCATION],
+  ];
 
-  if (normalized === normalizeModelName(MODEL_FLASH)) return process.env.GEMINI_MODEL_FLASH_LOCATION;
-  if (normalized === normalizeModelName(MODEL_PRO)) return process.env.GEMINI_MODEL_PRO_LOCATION;
-  if (normalized === normalizeModelName(MODEL_ROUTER)) return process.env.GEMINI_MODEL_ROUTER_LOCATION;
-  if (normalized === normalizeModelName(MODEL_EXPERIMENTAL)) return process.env.GEMINI_MODEL_EXPERIMENTAL_LOCATION;
-  if (normalized === normalizeModelName(MODEL_DIAGRAM)) return process.env.GEMINI_MODEL_DIAGRAM_LOCATION;
-  if (normalized === normalizeModelName(MODEL_PRO_FALLBACK)) return process.env.GEMINI_MODEL_PRO_FALLBACK_LOCATION;
-
-  return undefined;
+  return settings.find(([name, configured, location]) =>
+    model === name && location?.trim() && !isRetiredModel(configured))?.[2]?.trim();
 };
 
-const getVertexLocationForModel = (model: string) => {
-  const explicitLocation = getSpecificLocationOverride(model)?.trim();
-  if (explicitLocation) return explicitLocation;
-
-  // Gemini 3/3.1 Preview no Vertex usa endpoint global. Manter isso automático evita
-  // quebrar os modelos 2.5 estáveis que seguem usando GOOGLE_CLOUD_LOCATION/us-central1.
-  if (isGemini3Model(model)) return GEMINI_3_VERTEX_LOCATION;
-
-  return DEFAULT_VERTEX_LOCATION;
-};
+const getVertexLocationForModel = (model: string) =>
+  getSpecificLocationOverride(model) || (isGemini3Model(model) ? GEMINI_3_VERTEX_LOCATION : DEFAULT_VERTEX_LOCATION);
 
 const getApiVersionForModel = (model: string) => {
-  if (isGemini3Model(model)) return GEMINI_3_API_VERSION;
-  return DEFAULT_VERTEX_API_VERSION;
+  if (model.includes('-preview')) {
+    return process.env.GEMINI_3_API_VERSION || process.env.GEMINI_PREVIEW_API_VERSION || 'v1beta';
+  }
+  return isGemini3Model(model) ? GEMINI_3_API_VERSION : DEFAULT_VERTEX_API_VERSION;
 };
 
 const getClient = (location: string = DEFAULT_VERTEX_LOCATION, apiVersion: string = DEFAULT_VERTEX_API_VERSION) => {
@@ -162,10 +156,15 @@ const getClient = (location: string = DEFAULT_VERTEX_LOCATION, apiVersion: strin
 };
 
 const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number) => {
-  return await Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('Gemini timeout')), timeoutMs))
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Gemini timeout')), timeoutMs);
+    });
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 const fetchWithRetry = async <T>(operation: () => Promise<T>, retries = 3, delay = 2000): Promise<T> => {
@@ -217,17 +216,15 @@ const isModelAvailabilityError = (error: any) => {
   );
 };
 
-const getModelFallback = (model: string, error: any) => {
-  if (model === MODEL_PRO && MODEL_FLASH !== MODEL_PRO && isQuotaLikeError(error)) {
-    return MODEL_FLASH;
-  }
+const getModelFallback = (model: string, planName: PlanName, error: unknown) => {
+  if (isQuotaLikeError(error) && model === MODEL_PRO && MODEL_FLASH !== model) return MODEL_FLASH;
+  if (!isModelAvailabilityError(error)) return null;
 
-  if (isModelAvailabilityError(error)) {
-    if (isGemini3Model(model) && MODEL_PRO_FALLBACK !== model) return MODEL_PRO_FALLBACK;
-    if (model === MODEL_PRO && MODEL_PRO_FALLBACK !== MODEL_PRO) return MODEL_PRO_FALLBACK;
-  }
-
-  return null;
+  // Keep the free plan on Flash-Lite for recovery as well.
+  const alternatives = planName === 'free'
+    ? [FALLBACK_FLASH_MODEL, DEFAULT_FLASH_MODEL]
+    : [MODEL_PRO_FALLBACK, MODEL_FLASH, FALLBACK_FLASH_MODEL];
+  return alternatives.find(alternative => alternative !== model) ?? null;
 };
 
 const selectModel = (
@@ -567,7 +564,7 @@ export const callGemini = async (options: CallGeminiOptions) => {
     ? { role: 'user', parts: options.parts }
     : { role: 'user', parts: [{ text: options.prompt }] };
 
-  let model = options.model || MODEL_FLASH;
+  let model = configuredModel(options.model, MODEL_FLASH);
 
   // Plan gating: free plan should not use PRO-tier models (cost control)
   // If a caller selects MODEL_PRO explicitly (or via env), downgrade to flash for free.
@@ -601,7 +598,7 @@ export const callGemini = async (options: CallGeminiOptions) => {
   try {
     response = await runRequest(model);
   } catch (error: any) {
-    const fallbackModel = getModelFallback(model, error);
+    const fallbackModel = getModelFallback(model, options.planName, error);
     if (!fallbackModel) throw error;
 
     if (process.env.DEBUG_MODEL_LOGS === '1') {

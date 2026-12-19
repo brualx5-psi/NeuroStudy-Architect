@@ -63,7 +63,7 @@ const postJson = async <T>(path: string, body: unknown, options?: { timeoutMs?: 
     return payload as T;
   } catch (error: any) {
     if (error?.name === 'AbortError') {
-      throw new Error('O serviço demorou a responder. Tente novamente em instantes.');
+      throw new PublicRequestError('O serviço demorou a responder. Tente novamente em instantes.', { cause: error });
     }
     throw error;
   } finally {
