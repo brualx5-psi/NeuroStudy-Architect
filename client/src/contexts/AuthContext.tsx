@@ -2,7 +2,7 @@ import { FREE_FEYNMAN_LIMIT } from '../config/planLimits';
 
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { supabase } from '../services/supabase';
-import { User, AuthChangeEvent, Session } from '@supabase/supabase-js';
+import { User } from '@supabase/supabase-js';
 import { PLAN_LABELS, PLAN_LIMITS, PlanLimits, PlanName } from '../config/planLimits';
 import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
@@ -123,6 +123,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [usage, setUsage] = useState<UserUsage | null>(null);
     const [loading, setLoading] = useState(true);
 
+    const activeUserId = useRef<string | null>(null);
     const lastProfileRefreshAt = useRef<number>(0);
 
     const resolvePlanName = (status?: SubscriptionStatus | null): PlanName => {
@@ -274,6 +275,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 .eq('id', authUser.id)
                 .single();
 
+            if (activeUserId.current !== authUser.id) return;
             if (!existingProfile) {
                 console.log('Criando novo perfil com dados do Google...');
                 await client.from('users').insert({
@@ -285,7 +287,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 });
                 // Send signup welcome email via API (fire-and-forget)
                 client.auth.getSession().then(({ data }) => {
-                    const token = data.session?.access_token;
+                    const token = data.session?.user.id === authUser.id ? data.session.access_token : undefined;
                     if (token) {
                         fetch('/api/onboarding', {
                             method: 'POST',
@@ -310,6 +312,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const fetchUsage = async (userId: string) => {
+        if (activeUserId.current !== userId) return;
         const client = getSupabaseClient();
         const currentMonth = getCurrentMonth();
 
@@ -327,6 +330,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 .eq('month', currentMonth)
                 .single();
 
+            if (activeUserId.current !== userId) return;
             if (error && error.code === 'PGRST116') {
                 const { data: newData, error: insertError } = await client
                     .from('user_usage_monthly')
@@ -337,6 +341,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 if (!insertError) data = newData;
             }
 
+            if (activeUserId.current !== userId) return;
             if (data) {
                 const normalized = normalizeUsage(data, userId, currentMonth);
                 setUsage(normalized);
@@ -346,12 +351,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
         } catch (error) {
             console.error('Erro ao buscar consumo:', error);
+            if (activeUserId.current !== userId) return;
             const localUsage = loadLocalUsage(userId, currentMonth);
             setUsage(normalizeUsage(localUsage, userId, currentMonth));
         }
     };
 
     const fetchProfile = async (userId: string) => {
+        if (activeUserId.current !== userId) return;
         const client = getSupabaseClient();
         if (!client) return;
 
@@ -362,6 +369,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 .eq('id', userId)
                 .single();
 
+            if (activeUserId.current !== userId) return;
             if (data) {
                 setProfile(data);
                 await fetchUsage(userId);
@@ -371,6 +379,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
         } catch (error) {
             console.error('Erro crítico ao buscar perfil:', error);
+            if (activeUserId.current !== userId) return;
             setProfile(null);
             setUsage(null);
         }
@@ -385,81 +394,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, [user?.id, usage?.month]);
 
     useEffect(() => {
-        console.log('🔵 [Auth] useEffect iniciado (Manual + Listener)');
         const client = getSupabaseClient();
-
         if (!client) {
-            console.log('🔴 [Auth] Sem cliente, finalizando');
             setLoading(false);
             return;
         }
 
-        // Teste de Conectividade
-        console.log('🔵 [Debug] Testando conexão com banco de dados...');
-        (async () => {
-            try {
-                const { count, error } = await client.from('users').select('count', { count: 'exact', head: true });
-                if (error) console.error('🔴 [Debug] Erro de conexão DB:', error);
-                else console.log('🟢 [Debug] Conexão DB OK! Count:', count);
-            } catch (err: any) {
-                console.error('🔴 [Debug] Exceção na conexão DB:', err);
-            }
-        })();
-
-        // Timeout de segurança (3s)
-        const authTimeout = setTimeout(() => {
-            console.warn('⚠️ [Auth] Timeout de segurança atingido. Liberando app.');
-            setLoading(false);
-        }, 3000);
-
-        // 1. Tentar parsear o hash manualmente (Google OAuth)
-        const hash = window.location.hash;
-        if (hash && hash.includes('access_token')) {
-            console.log('🔵 [Auth] Hash encontrado, tentando setar sessão manualmente...');
-            const params = new URLSearchParams(hash.substring(1)); // remove #
-            const access_token = params.get('access_token');
-            const refresh_token = params.get('refresh_token');
-
-            if (access_token && refresh_token) {
-                client.auth.setSession({ access_token, refresh_token })
-                    .then(({ data, error }) => {
-                        if (error) {
-                            console.error('🔴 [Auth] Erro ao setar sessão manual:', error);
-                        } else {
-                            console.log('🟢 [Auth] Sessão manual definida com sucesso:', data.session?.user?.email);
-                        }
-                    })
-                    .catch(err => console.error('🔴 [Auth] Exceção no setSession:', err));
-            }
-        }
-
-        // 2. Listener oficial
-        const { data: { subscription } } = client.auth.onAuthStateChange(async (event: AuthChangeEvent, session: Session | null) => {
-            console.log('🔔 [Auth] Evento:', event, session?.user?.email ?? 'sem usuário');
-
+        let profileLoad: ReturnType<typeof setTimeout> | undefined;
+        let authTimeout = setTimeout(() => setLoading(false), 12_000);
+        const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
+            const authUser = session?.user ?? null;
+            const userId = authUser?.id ?? null;
+            setUser(authUser);
+            if (authUser && activeUserId.current === userId) return;
+            activeUserId.current = userId;
+            clearTimeout(profileLoad);
             clearTimeout(authTimeout);
+            setProfile(null);
+            setUsage(null);
 
-            if (session?.user) {
-                setUser(session.user);
-
-                if (window.location.hash && window.location.hash.includes('access_token')) {
-                    window.history.replaceState(null, '', window.location.pathname);
-                }
-
-                syncGoogleProfile(session.user)
-                    .then(() => fetchProfile(session.user.id))
-                    .finally(() => setLoading(false));
-            } else {
-                if (!window.location.hash.includes('access_token')) {
-                    setUser(null);
-                    setProfile(null);
-                    setUsage(null);
-                    setLoading(false);
-                }
+            if (!authUser) {
+                setLoading(false);
+                return;
             }
+
+            lastProfileRefreshAt.current = 0;
+            setLoading(true);
+            authTimeout = setTimeout(() => setLoading(false), 12_000);
+            // Supabase holds its auth lock while notifying subscribers.
+            profileLoad = setTimeout(() => {
+                void syncGoogleProfile(authUser)
+                    .then(() => fetchProfile(authUser.id))
+                    .finally(() => {
+                        if (activeUserId.current !== userId) return;
+                        clearTimeout(authTimeout);
+                        setLoading(false);
+                    });
+            }, 0);
         });
 
         return () => {
+            activeUserId.current = null;
+            clearTimeout(profileLoad);
             clearTimeout(authTimeout);
             subscription.unsubscribe();
         };

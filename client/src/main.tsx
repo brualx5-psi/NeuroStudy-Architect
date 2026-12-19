@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { Capacitor } from '@capacitor/core';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PublicPage, isInfoPage } from './pages/PublicPages';
-import { supabase } from './services/supabase';
+import { clearAuthReturn, initialAuthReturn, supabase } from './services/supabase';
 import './styles.css';
 
 const LoginPage = React.lazy(() => import('./pages/LoginPage').then(module => ({ default: module.LoginPage })));
@@ -11,29 +11,38 @@ const App = React.lazy(() => import('./App').then(module => ({ default: module.A
 
 function Entry() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  const search = new URLSearchParams(window.location.search);
-  const hash = new URLSearchParams(window.location.hash.slice(1));
-  const authReturn = search.has('code') || hash.has('access_token');
-  const authFailed = [search, hash].some(params => params.has('error') || params.has('error_code'));
   const native = Capacitor.isNativePlatform();
-  const [signedIn, setSignedIn] = React.useState(false);
-  const [sessionChecked, setSessionChecked] = React.useState(!supabase);
+  const infoPage = isInfoPage(path);
+  const [authReturn, setAuthReturn] = React.useState(initialAuthReturn);
+  const [session, setSession] = React.useState<'checking' | 'signedIn' | 'signedOut'>(supabase ? 'checking' : 'signedOut');
 
   React.useEffect(() => {
-    if (native || authReturn || isInfoPage(path) || !supabase) return;
-    let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (active) setSignedIn(Boolean(data.session));
-    }).catch(error => console.error('[auth.session]', error)).finally(() => {
-      if (active) setSessionChecked(true);
+    if (native || infoPage || !supabase) return;
+    const timeout = initialAuthReturn === 'session'
+      ? window.setTimeout(() => setSession(previous => previous === 'checking' ? 'signedOut' : previous), 12_000)
+      : undefined;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, authSession) => {
+      window.clearTimeout(timeout);
+      setSession(authSession ? 'signedIn' : 'signedOut');
+      if (authSession) setAuthReturn(null);
     });
-    return () => { active = false; };
-  }, [authReturn, native, path]);
+    return () => {
+      window.clearTimeout(timeout);
+      subscription.unsubscribe();
+    };
+  }, [native, infoPage]);
 
-  if (isInfoPage(path)) return <PublicPage path={path} />;
-  if (native || authReturn || signedIn) return <App />;
-  if (path === '/entrar' || authFailed) return <LoginPage callbackFailed={authFailed} />;
-  return <PublicPage path="/" trackVisit={sessionChecked} />;
+  React.useEffect(() => {
+    if (!native && !infoPage && initialAuthReturn && session !== 'checking') clearAuthReturn();
+  }, [native, infoPage, session]);
+
+  if (infoPage) return <PublicPage path={path} />;
+  if (native || session === 'signedIn') return <App />;
+  if (authReturn === 'session' && session === 'checking') {
+    return <p role="status" className="p-6 text-stone-700">Confirmando seu acesso…</p>;
+  }
+  if (path === '/entrar' || authReturn) return <LoginPage callbackFailed={Boolean(authReturn)} />;
+  return <PublicPage path="/" trackVisit={session !== 'checking'} />;
 }
 
 const rootElement = document.getElementById('root');
