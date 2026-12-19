@@ -243,7 +243,8 @@ test('divisão e regeneração preservam o original e suas atividades', () => {
   const next = library.withGeneratedGuide([study], study, {title:'Depois'});
   assert.equal(next.studies.length,2);
   assert.deepEqual(next.studies[0],before);
-  assert.equal(next.result.guide.title,'Depois');
+  assert.equal(next.result.title, 'Meu estudo (nova versão)');
+  assert.equal(next.result.guide.title, 'Meu estudo');
 });
 
 test('bloqueia ciclos, mostra órfãos sem alterar a nuvem e remove subpastas com segurança', () => {
@@ -255,4 +256,53 @@ test('bloqueia ciclos, mostra órfãos sem alterar a nuvem e remove subpastas co
   assert.equal(projected.folders[0].parentId,'root-neuro');
   assert.equal(data.folders[0].parentId,'sub');
   assert.deepEqual(library.withoutFolder(data,'folder'),empty());
+});
+
+test('o nome informado prevalece e rascunhos antigos aproveitam a fonte ou o roteiro', () => {
+  const study = { ...snapshot('Novo Estudo').studies[0], sources: [{ name: 'Artigo principal', isPrimary: true }] };
+  assert.equal(library.studyTitle(study), 'Artigo principal');
+  const generated = library.withGeneratedGuide([study], study, { title: 'Título proposto' });
+  assert.equal(generated.result.title, 'Título proposto');
+  const custom = { ...study, title: 'Novo Estudo', titleIsCustom: true };
+  assert.equal(library.withGeneratedGuide([custom], custom, { title: 'Título da IA' }).result.guide.title, 'Novo Estudo');
+});
+
+test('funil deduplica marcos, exclui o exemplo e restringe métricas ao servidor', async () => {
+  const db = new PGlite();
+  const id = '10000000-0000-4000-8000-000000000001';
+  try {
+    await db.exec(`
+      create role anon;
+      create role authenticated;
+      create role service_role bypassrls;
+      create schema auth;
+      create table auth.users (id uuid primary key, email_confirmed_at timestamptz);
+      create table public.user_data (user_id uuid, content jsonb);
+    `);
+    await db.exec(readFileSync('supabase/migrations/20261219003500_product_funnel.sql', 'utf8'));
+    await db.exec(`
+      insert into auth.users (id) values ('${id}');
+      update auth.users set email_confirmed_at = now() where id = '${id}';
+      update auth.users set email_confirmed_at = now() where id = '${id}';
+      insert into public.user_data values ('${id}', '{"studies":[{"isExample":true,"sources":[{}],"guide":{}}]}');
+    `);
+    assert.deepEqual((await db.query('select event from public.funnel_account_events')).rows, [{ event: 'signup' }]);
+    await db.exec(`
+      update public.user_data set content = '{"studies":[{"sources":[{}],"guide":null}]}';
+      update public.user_data set content = '{"studies":[{"sources":[{}],"guide":{}}]}';
+      update public.user_data set content = content;
+      set role service_role;
+      select public.count_funnel_visit('visit'), public.count_funnel_visit('start_click'), public.count_funnel_visit('visit');
+      select public.record_funnel_payment('${id}'), public.record_funnel_payment('${id}');
+    `);
+    assert.deepEqual((await db.query('select event, total::int from public.funnel_daily order by event')).rows, [
+      { event: 'first_roadmap', total: 1 }, { event: 'first_source', total: 1 },
+      { event: 'payment', total: 1 }, { event: 'signup', total: 1 },
+      { event: 'start_click', total: 1 }, { event: 'visit', total: 2 },
+    ]);
+    await db.exec('set role anon');
+    await assert.rejects(db.query('select * from public.funnel_daily'), /permission denied/);
+  } finally {
+    await db.close();
+  }
 });

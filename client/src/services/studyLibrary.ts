@@ -1,7 +1,26 @@
-import type { Folder, StudySession, StudyGuide, StudySource } from '../types';
+import type { Folder, StudySession, StudyGuide, StudyMode, StudySource } from '../types';
 import type { StudySnapshot } from './studyPersistence';
 
 const roots = new Set(['root-neuro', 'root-books', 'root-pareto']);
+
+const defaultTitles = new Set(['', 'Novo Estudo', 'Livro: Novo Estudo', 'Estudo: Novo Estudo', 'Pareto: Novo Estudo', 'Pareto 80/20: Novo Estudo']);
+
+export const hasStudyName = (study: StudySession) => study.titleIsCustom || !defaultTitles.has(study.title.trim());
+export const primaryStudySource = (study: StudySession) => study.sources.find(source => source.isPrimary) || study.sources[0];
+
+export function studyTitle(study: StudySession) {
+  if (hasStudyName(study)) return study.title;
+  return study.guide?.title?.trim() || primaryStudySource(study)?.name?.trim() || 'Estudo sem título';
+}
+
+const modeLabels: Record<StudyMode, string> = {
+  SURVIVAL: 'Sobrevivência',
+  NORMAL: 'Normal',
+  HARD: 'Hard',
+  PARETO: 'Pareto',
+};
+
+export const studyModeLabel = (study: StudySession) => study.isBook ? 'Livro' : modeLabels[study.mode] || study.mode;
 
 // Do not disconnect a subtree or create a cycle, even with a malformed backup.
 export function validDestination(folders: Folder[], target?: string, moving?: string): target is string {
@@ -60,8 +79,11 @@ export function withGeneratedGuide(studies: StudySession[], original: StudySessi
   const current = studies.find(s => s.id === original.id);
   const separate = !current || current.guide || current.slides || current.quiz || current.flashcards
     || current.sources !== original.sources || current.mode !== original.mode;
+  const named = current ?? original;
+  const title = hasStudyName(named) ? named.title : guide.title?.trim() || studyTitle(named);
+  const namedGuide = { ...guide, title };
   const result = separate
-    ? newVersion({ ...original, folderId: current?.folderId ?? 'root-neuro' }, ' (nova versão)', original.sources, guide)
-    : { ...current, guide, updatedAt: Date.now() };
+    ? newVersion({ ...original, title, isExample: false, folderId: current?.folderId ?? 'root-neuro' }, ' (nova versão)', original.sources, namedGuide)
+    : { ...current, title, guide: namedGuide, updatedAt: Date.now() };
   return { result, studies: separate ? [...studies, result] : studies.map(s => s.id === result.id ? result : s) };
 }

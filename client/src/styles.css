@@ -1,0 +1,12 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:is(a, button, input, textarea, select, summary):focus-visible {
+  outline: 2px solid #0e7490;
+  outline-offset: 3px;
+}
+
+html.dark :is(a, button, input, textarea, select, summary):focus-visible {
+  outline-color: #67e8f9;
+}

@@ -1,9 +1,10 @@
-﻿import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { InputType, ProcessingState, StudyGuide, StudySession, Folder, StudySource, StudyMode, SlideContent, PdfPageSelectionMetadata } from './types';
 import { generateStudyGuide, generateSlides, generateQuiz, generateFlashcards, uploadFileForTranscription, transcribeMedia, isUsageLimitError } from './services/geminiService';
 import { createStudySession, downloadStudyBackup, isCloudMode } from './services/storage';
 import { importAsCopies, type StudyPersistence, type StudySnapshot } from './services/studyPersistence';
-import { visibleLibrary, validDestination, splitStudy, withGeneratedGuide, withoutFolder } from './services/studyLibrary';
+import { visibleLibrary, validDestination, splitStudy, studyTitle, studyModeLabel, hasStudyName, withGeneratedGuide, withoutFolder } from './services/studyLibrary';
 import { StudyBackups } from './components/StudyBackups';
 import { hasCompletedOnboarding, loadProfile } from './services/userProfileService';
 import { ResultsView } from './components/ResultsView';
@@ -28,6 +29,10 @@ import { UsageBadge } from './components/UsageBadge';
 import { UsageLimitModal } from './components/UsageLimitModal';
 import { useAuth, AuthProvider } from './contexts/AuthContext';
 import { useSettings, SettingsProvider } from './contexts/SettingsContext';
+import { PublicRequestError } from './services/requestError';
+import { ActionError } from './components/ActionError';
+import { PublicPage, isInfoPage } from './pages/PublicPages';
+import { EXAMPLE_GUIDE, EXAMPLE_SOURCE, EXAMPLE_SOURCE_NAME } from './config/exampleStudy';
 import { LoginPage } from './pages/LoginPage';
 import { NeuroLogo, UploadCloud, FileText, Search, BookOpen, Monitor, Plus, Trash, Link, Rocket, BatteryCharging, Activity, Globe, Edit, CheckCircle, Layers, Target, Menu, Bell, Calendar, GenerateIcon, Eye, Settings, Play, X, Lock, ChevronRight, Zap, HelpCircle, Sparkles, Loader2 } from './components/Icons';
 import { canPerformAction, LimitReason } from './services/usageLimits';
@@ -65,14 +70,14 @@ const getLocalDateKey = (timestamp: number) => {
     return `${year}-${month}-${day}`;
 };
 
-const getReviewDisplayTitle = (study: StudySession) => study.guide?.title || study.title || 'Estudo sem título';
+const getReviewDisplayTitle = (study: StudySession) => studyTitle(study);
 
 export function AppContent({ onReload }: { onReload: () => void }) {
     const { user, loading, signOut, isPaid, planName, limits, canCreateStudy, usage, isAdmin: isAdminFromProfile } = useAuth();
     const { settings, updateSettings } = useSettings();
     const isAdmin = Boolean(isAdminFromProfile || (user?.id && ADMIN_USER_IDS.includes(user.id)));
     // Estado da view - começa como 'app' se usuário logado
-    const [view, setView] = useState<'landing' | 'app'>('landing');
+    const [view, setView] = useState<'landing' | 'app'>('app');
 
     // Permite usuário logado acessar landing (3 cards) ou app
     const effectiveView = !user ? 'landing' : view;
@@ -88,38 +93,16 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         }
 
         setTargetFolderId(folderId);
-
-        const isBook = folderId === 'root-books';
-        const isPareto = folderId === 'root-pareto';
-
-        // Verifica se já existe um estudo vazio para reutilizar nessa pasta
-        const existing = studies.find(s =>
-            s.folderId === folderId &&
-            s.sources.length === 0 &&
-            (s.title === 'Novo Estudo' || s.title === 'Livro: Novo Estudo' || s.title === 'Pareto: Novo Estudo')
-        );
-
-        if (existing) {
-            setActiveStudyId(existing.id);
-            // Garante que o modo está correto para os contextos especiais
-            if (isPareto && existing.mode !== StudyMode.PARETO) updateStudyMode(existing.id, StudyMode.PARETO);
-            if (isBook && !existing.isBook) { /* Forçar isBook seria complexo aqui, melhor confiar na criação correta */ }
-        } else {
-            // Cria um novo estudo imediatamente configurado para o contexto
-            createStudy(
-                folderId,
-                isBook ? 'Livro: Novo Estudo' : isPareto ? 'Pareto: Novo Estudo' : 'Novo Estudo',
-                isPareto ? StudyMode.PARETO : StudyMode.NORMAL,
-                isBook
-            );
-        }
-
+        setActiveStudyId(null);
+        setDraftTitle('');
+        setSelectedMode(folderId === 'root-pareto' ? StudyMode.PARETO : StudyMode.NORMAL);
         setView('app');
     };
 
     // ATUALIZADO: Adicionadas as abas 'map' e 'connections'
     const [activeTab, setActiveTab] = useState<'sources' | 'guide' | 'slides' | 'quiz' | 'flashcards' | 'map' | 'connections'>('sources');
 
+    const [draftTitle, setDraftTitle] = useState('');
     const [inputText, setInputText] = useState('');
     const [inputType, setInputType] = useState<InputType>(InputType.TEXT);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -134,6 +117,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     const [showReviewScheduler, setShowReviewScheduler] = useState(false);
     const [showNotifications, setShowNotifications] = useState(false);
     const [showSearchModal, setShowSearchModal] = useState(false);
+    const [headerActionsOpen, setHeaderActionsOpen] = useState(false);
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
     const initialOnboardingComplete = hasCompletedOnboarding();
     const [isOnboardingComplete, setIsOnboardingComplete] = useState(initialOnboardingComplete);
@@ -240,7 +224,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             const profile = await loadProfile(user.id);
             if (cancelled) return;
 
-            const completed = profile?.hasCompletedOnboarding ?? false;
+            let completed = Boolean(profile?.hasCompletedOnboarding);
+            try { completed ||= localStorage.getItem(`neurostudy:welcome:${user.id}`) === '1'; } catch { /* Optional local preference. */ }
             setIsOnboardingComplete(completed);
             setShowOnboarding(!completed);
             setIsOnboardingLoading(false);
@@ -272,7 +257,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             if (data.studies.length) setView('app');
         }).catch(error => {
             if (sessionRef.current !== session) return;
-            setLoadError(error instanceof Error ? error.message : 'Não foi possível carregar os estudos.');
+            console.error('[library.load]', error);
+            setLoadError('Não foi possível carregar os estudos. Confira a conexão.');
             setDataLoading(false);
         });
         return () => {
@@ -365,11 +351,15 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     }, [studies, settings.notifications.reviewReminders]);
 
     useEffect(() => {
+        setProcessingState(previous => previous.error ? { isLoading: false, error: null, step: 'idle' } : previous);
         setIsEditingTitle(false);
         setEditTitleInput('');
         setIsMobileMenuOpen(false);
         setEditingSourceId(null);
     }, [activeStudyId]);
+
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (isInfoPage(path)) return <PublicPage path={path} />;
 
     // Se estiver carregando a sessão/perfil, mostra um loading bonito
     if (loading || (Boolean(user) && (isOnboardingLoading || dataLoading))) {
@@ -385,15 +375,13 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
     // Se não houver usuário, redireciona para o login
     if (!user) {
-        return <LoginPage />;
+        return Capacitor.isNativePlatform() || path === '/entrar' ? <LoginPage /> : <PublicPage path="/" />;
     }
 
     if (loadError) {
         return <div className="min-h-screen bg-paper flex flex-col items-center justify-center p-6 gap-4 text-center">
             <h1 className="text-xl font-bold">Seus estudos ainda não foram carregados</h1>
-            <p role="alert">{loadError}</p>
-            <p>O salvamento está pausado para proteger seus dados.</p>
-            <button className="bg-teal-700 text-white rounded-lg px-4 py-2" onClick={onReload}>Tentar novamente</button>
+            <ActionError message={loadError + ' O salvamento está pausado para proteger seus estudos.'} onRetry={onReload} />
             <StudyBackups userId={user.id} />
         </div>;
     }
@@ -604,7 +592,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         setStudiesAndPersist(nextStudies, 'critical');
     };
 
-    const createStudy = (folderId: string, title: string, mode: StudyMode = selectedMode, isBook: boolean = false) => {
+    const createStudy = (folderId: string, title: string, mode: StudyMode = selectedMode, isBook: boolean = false, titleIsCustom = false) => {
         // Verificação de limite de roteiros
         if (!canCreateStudy()) {
             openUsageLimitModal('monthly_limit');
@@ -612,7 +600,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         }
 
         const newStudy: StudySession = {
-            id: crypto.randomUUID(), folderId, title, sources: [], mode, isBook,
+            id: crypto.randomUUID(), folderId, title, titleIsCustom, sources: [], mode, isBook,
             guide: null, slides: null, quiz: null, flashcards: null, createdAt: Date.now(), updatedAt: Date.now(),
             reviewStep: 0
         };
@@ -640,12 +628,25 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     };
     const handleSaveTitle = () => {
         if (activeStudyId && editTitleInput.trim()) {
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, title: editTitleInput, updatedAt: Date.now() } : s);
+            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, title: editTitleInput.trim(), titleIsCustom: true, guide: s.guide && { ...s.guide, title: editTitleInput.trim() }, updatedAt: Date.now() } : s);
             setStudiesAndPersist(nextStudies, 'critical');
         }
         setIsEditingTitle(false);
     };
+    const reportProcessingError = (error: unknown, message: string, retry: () => void) => {
+        console.error('[study.action]', error);
+        setProcessingState({ isLoading: false, error: error instanceof PublicRequestError ? error.message : message, retry, step: 'idle' });
+    };
+
     const addSourceToStudy = async (options?: { bypassUnsupportedUrlCheck?: boolean }) => {
+        try {
+            await addSource(options);
+        } catch (error) {
+            reportProcessingError(error, 'Não conseguimos ler a fonte. Confira o arquivo ou link e tente novamente.', () => void addSourceToStudy(options));
+        }
+    };
+
+    const addSource = async (options?: { bypassUnsupportedUrlCheck?: boolean }) => {
         if (!activeStudyId || !activeStudy) return;
 
         // Verificação de limite de fontes por roteiro (admin bypassa)
@@ -730,7 +731,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                         setProcessingState({ isLoading: false, error: null, step: 'idle' });
                         return;
                     }
-                    setProcessingState({ isLoading: false, error: "Erro na transcrição: " + err.message, step: 'idle' });
+                    reportProcessingError(err, 'Não conseguimos transcrever o arquivo. Tente enviá-lo novamente ou adicione a transcrição como texto.', () => void addSourceToStudy(options));
                     return;
                 }
             } else {
@@ -830,71 +831,76 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         const fileName = processedFile instanceof File ? processedFile.name : 'Novo Estudo';
         let title = isBook ? `Livro: ${fileName}` : mode === StudyMode.PARETO ? `Pareto 80/20: ${fileName}` : `Estudo: ${fileName}`;
 
-        const newStudy = createStudy(effectiveFolderId, title, mode, isBook);
-        if (!newStudy) return; // Limite atingido, modal já exibido
+        if (!canCreateStudy()) { openUsageLimitModal('monthly_limit'); return; }
 
-        let sourceContent = ''; let mimeType = 'text/plain'; let name = ''; let textContent: string | undefined;
-        let quickSourceType = type;
-        let durationMinutes: number | undefined;
-        let pdfPageSelection: PdfPageSelectionMetadata | undefined;
-        if (processedFile instanceof File) {
-            name = processedFile.name;
-            if (type === InputType.VIDEO) {
-                const detectedMinutes = await getMediaDurationMinutes(processedFile);
-                const minutes = detectedMinutes ?? limits.youtube_minutes_per_video;
-                const youtubeCheck = canPerformAction(planName, usage, [], 'youtube', { youtubeMinutes: minutes, isAdmin });
-                if (!youtubeCheck.allowed) {
-                    openUsageLimitModal(youtubeCheck.reason || 'monthly_limit');
-                    return;
-                }
-
-                setProcessingState({ isLoading: true, error: null, step: 'transcribing' });
-                try {
-                    const { fileUri, fileName } = await uploadFileForTranscription(processedFile, processedFile.type, minutes);
-                    const transcript = await transcribeMedia(fileUri, fileName, processedFile.type, minutes);
-                    sourceContent = transcript;
-                    textContent = transcript;
-                    mimeType = 'text/plain';
-                    name = `[Transcrição] ${processedFile.name}`;
-                    quickSourceType = InputType.TEXT;
-                    durationMinutes = minutes;
-                    setProcessingState({ isLoading: false, error: null, step: 'idle' });
-                } catch (err: any) {
-                    if (isUsageLimitError(err)) {
-                        openUsageLimitModal(err.reason as LimitReason);
-                        setProcessingState({ isLoading: false, error: null, step: 'idle' });
+        try {
+            let sourceContent = ''; let mimeType = 'text/plain'; let name = ''; let textContent: string | undefined;
+            let quickSourceType = type;
+            let durationMinutes: number | undefined;
+            let pdfPageSelection: PdfPageSelectionMetadata | undefined;
+            if (processedFile instanceof File) {
+                name = processedFile.name;
+                if (type === InputType.VIDEO) {
+                    const detectedMinutes = await getMediaDurationMinutes(processedFile);
+                    const minutes = detectedMinutes ?? limits.youtube_minutes_per_video;
+                    const youtubeCheck = canPerformAction(planName, usage, [], 'youtube', { youtubeMinutes: minutes, isAdmin });
+                    if (!youtubeCheck.allowed) {
+                        openUsageLimitModal(youtubeCheck.reason || 'monthly_limit');
                         return;
                     }
-                    setProcessingState({ isLoading: false, error: "Erro na transcrição: " + err.message, step: 'idle' });
-                    return;
-                }
-            } else {
-                sourceContent = await fileToBase64(processedFile); mimeType = processedFile.type;
-                if (type === InputType.PDF) {
-                    const originalPageNumbers = pageSelection?.mode !== 'all' ? pageSelection?.parsedPages : undefined;
-                    const extracted = await extractTextFromPdfFile(processedFile, originalPageNumbers) || extractTextFromPdfBase64(sourceContent);
-                    if (extracted) textContent = extracted;
-                    if (originalPdfFile) {
-                        pdfPageSelection = await buildPdfPageSelectionMetadata(originalPdfFile, processedFile, pageSelection);
+
+                    setProcessingState({ isLoading: true, error: null, step: 'transcribing' });
+                    try {
+                        const { fileUri, fileName } = await uploadFileForTranscription(processedFile, processedFile.type, minutes);
+                        const transcript = await transcribeMedia(fileUri, fileName, processedFile.type, minutes);
+                        sourceContent = transcript;
+                        textContent = transcript;
+                        mimeType = 'text/plain';
+                        name = `[Transcrição] ${processedFile.name}`;
+                        quickSourceType = InputType.TEXT;
+                        durationMinutes = minutes;
+                        setProcessingState({ isLoading: false, error: null, step: 'idle' });
+                    } catch (err: any) {
+                        if (isUsageLimitError(err)) {
+                            openUsageLimitModal(err.reason as LimitReason);
+                            setProcessingState({ isLoading: false, error: null, step: 'idle' });
+                            return;
+                        }
+                        throw err;
+                    }
+                } else {
+                    sourceContent = await fileToBase64(processedFile); mimeType = processedFile.type;
+                    if (type === InputType.PDF) {
+                        const originalPageNumbers = pageSelection?.mode !== 'all' ? pageSelection?.parsedPages : undefined;
+                        const extracted = await extractTextFromPdfFile(processedFile, originalPageNumbers) || extractTextFromPdfBase64(sourceContent);
+                        if (extracted) textContent = extracted;
+                        if (originalPdfFile) {
+                            pdfPageSelection = await buildPdfPageSelectionMetadata(originalPdfFile, processedFile, pageSelection);
+                        }
                     }
                 }
+            } else {
+                sourceContent = processedFile; textContent = processedFile;
+                if (type === InputType.DOI) name = 'DOI Link'; else if (type === InputType.URL) name = 'Website Link'; else name = 'Texto Colado';
             }
-        } else {
-            sourceContent = processedFile; textContent = processedFile;
-            if (type === InputType.DOI) name = 'DOI Link'; else if (type === InputType.URL) name = 'Website Link'; else name = 'Texto Colado';
-        }
 
-        const newSource: StudySource = { id: crypto.randomUUID(), type: quickSourceType, name, content: sourceContent, textContent, durationMinutes, mimeType, dateAdded: Date.now(), isPrimary: true, pdfPageSelection };
-        const nextStudies = studiesRef.current.map(s => {
-            if (s.id === newStudy.id) return { ...s, sources: [newSource], updatedAt: Date.now() };
-            return s;
-        });
-        setStudiesAndPersist(nextStudies, 'critical');
+            const newStudy = createStudy(effectiveFolderId, title, mode, isBook);
+            if (!newStudy) return;
+            const newSource: StudySource = { id: crypto.randomUUID(), type: quickSourceType, name, content: sourceContent, textContent, durationMinutes, mimeType, dateAdded: Date.now(), isPrimary: true, pdfPageSelection };
+            const nextStudies = studiesRef.current.map(s => {
+                if (s.id === newStudy.id) return { ...s, sources: [newSource], updatedAt: Date.now() };
+                return s;
+            });
+            setStudiesAndPersist(nextStudies, 'critical');
 
-        setQuickInputMode('none'); setInputText(''); setView('app');
-        if (autoGenerate) {
-            const folderContext = getFolderModuleContext(effectiveFolderId);
-            setTimeout(() => handleGenerateGuideForStudy(newStudy.id, [newSource], mode, isBook, folderContext), 100);
+            setQuickInputMode('none'); setInputText(''); setView('app');
+            if (autoGenerate) {
+                const folderContext = getFolderModuleContext(effectiveFolderId);
+                setTimeout(() => handleGenerateGuideForStudy(newStudy.id, [newSource], mode, isBook, folderContext), 100);
+            }
+        } catch (error) {
+            setView('app');
+            reportProcessingError(error, 'Não conseguimos preparar a fonte. Confira o arquivo ou tente novamente.', () => void handleQuickStart(content, type, mode, autoGenerate, isBook, pageSelection));
         }
     };
 
@@ -953,21 +959,22 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
     // Handler para seleção de páginas ao adicionar fonte DENTRO de um estudo
     const handleSourcePageConfirm = async (selection: PageSelection) => {
+        setShowSourcePageModal(false);
+        try {
+            await addPdfSelection(selection);
+        } catch (error) {
+            reportProcessingError(error, 'Não conseguimos preparar as páginas selecionadas. Confira o PDF e tente novamente.', () => void handleSourcePageConfirm(selection));
+        }
+    };
+
+    const addPdfSelection = async (selection: PageSelection) => {
         if (!pendingSourceFile || !activeStudyId || !activeStudy) return;
 
         let fileToProcess = pendingSourceFile.file;
 
         // Se selecionou páginas específicas, extrai antes
         if ((selection.mode === 'range' || selection.mode === 'visual') && selection.parsedPages && selection.parsedPages.length > 0) {
-            try {
-                console.log(`📄 Extraindo ${selection.parsedPages.length} páginas: ${selection.pageRanges}`);
-                fileToProcess = await extractPdfPages(pendingSourceFile.file, selection.parsedPages);
-                console.log(`✅ PDF reduzido: ${pendingSourceFile.file.name} → ${fileToProcess.name}`);
-            } catch (error) {
-                console.error('Erro ao extrair páginas:', error);
-                alert('Não consegui recortar o PDF selecionado. Nada foi enviado ainda. Tente novamente ou use todas as páginas.');
-                return;
-            }
+            fileToProcess = await extractPdfPages(pendingSourceFile.file, selection.parsedPages);
         }
 
         const pdfPageSelection = await buildPdfPageSelectionMetadata(pendingSourceFile.file, fileToProcess, selection);
@@ -1009,8 +1016,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         try {
             await exportGuidePdf(activeStudy.guide);
         } catch (e) {
-            console.error(e);
-            alert('Falha ao exportar PDF.');
+            reportProcessingError(e, 'Não conseguimos exportar o PDF. Confira se o download está liberado e tente novamente.', () => void handleExportGuidePdf());
         }
     };
 
@@ -1029,8 +1035,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 5000);
         } catch (e) {
-            console.error(e);
-            alert('Falha ao exportar Markdown.');
+            reportProcessingError(e, 'Não conseguimos exportar o arquivo. Confira se o download está liberado e tente novamente.', handleExportGuideMarkdown);
         }
     };
 
@@ -1060,13 +1065,12 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         const isBinary = sources.some(s => s.type === InputType.PDF || s.type === InputType.EPUB || s.type === InputType.MOBI); // Simplificação
 
         setProcessingState({ isLoading: true, error: null, step: isVideo ? 'transcribing' : 'analyzing' });
+        const progressTimer = setTimeout(() => { setProcessingState(prev => ({ ...prev, step: 'generating' })); }, 3500);
         try {
-            const progressTimer = setTimeout(() => { setProcessingState(prev => ({ ...prev, step: 'generating' })); }, 3500);
 
             // ATENÇÃO: Agora passamos o ARRAY de fontes para o geminiService
             const guide = await generateStudyGuide(sources, mode, isBinary, isBook, moduleContext);
 
-            clearTimeout(progressTimer);
             if (!hasLoadedRef.current) return;
             const generated = withGeneratedGuide(studiesRef.current, original, guide);
             setStudiesAndPersist(generated.studies);
@@ -1081,7 +1085,10 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 setProcessingState({ isLoading: false, error: null, step: 'idle' });
                 return;
             }
-            setProcessingState({ isLoading: false, error: err.message, step: 'idle' });
+            reportProcessingError(err, 'Não conseguimos gerar o roteiro. Confira se as fontes estão acessíveis e tente novamente.',
+                () => void handleGenerateGuideForStudy(studyId, sources, mode, isBook, moduleContext));
+        } finally {
+            clearTimeout(progressTimer);
         }
     };
     const handleGenerateGuide = async () => {
@@ -1118,7 +1125,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 openUsageLimitModal(err.reason as LimitReason);
                 setProcessingState(prev => ({ ...prev, error: null }));
             } else {
-                setProcessingState(prev => ({ ...prev, error: err.message }));
+                reportProcessingError(err, 'Não conseguimos gerar os slides. Aguarde alguns instantes e tente novamente.', () => void handleGenerateSlides());
             }
         } finally {
             setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
@@ -1142,7 +1149,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 openUsageLimitModal(err.reason as LimitReason);
                 setProcessingState(prev => ({ ...prev, error: null }));
             } else {
-                setProcessingState(prev => ({ ...prev, error: err.message }));
+                reportProcessingError(err, 'Não conseguimos gerar o quiz. Aguarde alguns instantes e tente novamente.', () => void handleGenerateQuiz(config));
             }
         } finally {
             setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
@@ -1166,7 +1173,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 openUsageLimitModal(err.reason as LimitReason);
                 setProcessingState(prev => ({ ...prev, error: null }));
             } else {
-                setProcessingState(prev => ({ ...prev, error: err.message }));
+                reportProcessingError(err, 'Não conseguimos gerar os flashcards. Aguarde alguns instantes e tente novamente.', () => void handleGenerateFlashcards());
             }
         } finally {
             setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
@@ -1179,29 +1186,52 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             return;
         }
 
-        const isBookContext = targetFolderId === 'root-books';
-        const isParetoContext = targetFolderId === 'root-pareto';
+        const isBook = targetFolderId === 'root-books';
+        const isPareto = targetFolderId === 'root-pareto';
+        const mode = isPareto ? StudyMode.PARETO : selectedMode;
+        const name = draftTitle.trim();
+        const existing = studiesRef.current.find(study => study.folderId === targetFolderId &&
+            !hasStudyName(study) && !study.sources.length && !study.guide);
 
-        // Verifica se já existe um "Novo Estudo" (ou nome padrão) VAZIO nesta pasta
-        const existingEmptyStudy = studies.find(s =>
-            s.folderId === targetFolderId &&
-            (s.title === 'Novo Estudo' || s.title === 'Livro: Novo Estudo' || s.title === 'Pareto: Novo Estudo') &&
-            s.sources.length === 0
-        );
-
-        if (existingEmptyStudy) {
-            setActiveStudyId(existingEmptyStudy.id);
-            if (isParetoContext) updateStudyMode(existingEmptyStudy.id, StudyMode.PARETO);
-            else updateStudyMode(existingEmptyStudy.id, selectedMode);
-        } else {
-            const title = isBookContext ? `Livro: Novo Estudo` : isParetoContext ? `Pareto: Novo Estudo` : `Novo Estudo`;
-            const mode = isParetoContext ? StudyMode.PARETO : selectedMode;
-            createStudy(targetFolderId, title, mode, isBookContext);
+        if (!existing) {
+            createStudy(targetFolderId, name || 'Novo Estudo', mode, isBook, Boolean(name));
+            return;
         }
-    };
-    const handleOnboardingCreateStudy = () => {
-        setView('landing');
 
+        setStudiesAndPersist(studiesRef.current.map(study => study.id === existing.id
+            ? { ...study, title: name || study.title, titleIsCustom: Boolean(name), mode, isBook, updatedAt: Date.now() }
+            : study));
+        setActiveStudyId(existing.id);
+        setActiveTab('sources');
+    };
+
+    const finishWelcome = () => {
+        try { localStorage.setItem(`neurostudy:welcome:${user.id}`, '1'); } catch { /* Optional local preference. */ }
+        setIsOnboardingComplete(true);
+        setShowOnboarding(false);
+    };
+
+    const openExampleStudy = () => {
+        const existing = studiesRef.current.find(study => study.isExample);
+        if (existing) {
+            setActiveStudyId(existing.id);
+        } else {
+            const now = Date.now();
+            const example: StudySession = {
+                id: crypto.randomUUID(), folderId: 'root-neuro', title: EXAMPLE_GUIDE.title,
+                titleIsCustom: true, isExample: true, mode: StudyMode.NORMAL, guide: EXAMPLE_GUIDE,
+                sources: [{
+                    id: crypto.randomUUID(), name: EXAMPLE_SOURCE_NAME, type: InputType.TEXT,
+                    content: EXAMPLE_SOURCE, textContent: EXAMPLE_SOURCE, dateAdded: now, isPrimary: true,
+                }],
+                slides: null, quiz: null, flashcards: null, createdAt: now, updatedAt: now, reviewStep: 0,
+            };
+            setStudiesAndPersist([...studiesRef.current, example]);
+            setActiveStudyId(example.id);
+        }
+        setActiveTab(existing && !existing.guide ? 'sources' : 'guide');
+        setView('app');
+        finishWelcome();
     };
     const handleFolderExam = (fid: string) => {
         // Feature "Provão" (Folder Exam) placeholder
@@ -1312,9 +1342,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                         <div className="space-y-4">
                             <span className="inline-block py-1 px-3 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold uppercase tracking-widest border border-indigo-100">IA + Neurociência</span>
                             <div className="flex justify-center mb-8"><NeuroLogo size={130} className="drop-shadow-2xl" /></div>
-                            <h2 className="text-5xl md:text-6xl font-extrabold text-slate-900 tracking-tight leading-tight">Não é resumo.<br /><span className="text-indigo-600">É roteiro.</span></h2>
-                            <p className="text-xl text-slate-500 max-w-2xl mx-auto leading-relaxed">Economize energia mental <strong>planejando</strong>. Gaste energia mental <strong>aprendendo</strong>.</p>
-                            <p className="text-sm text-slate-400 max-w-lg mx-auto">Transforme PDFs, Vídeos e Anotações em roteiros de estudo ativo baseados em neurociência.</p>
+                            <h1 className="text-4xl md:text-5xl font-extrabold text-slate-900 tracking-tight leading-tight">Escolha como estudar</h1>
                         </div>
 
                         <div className="flex flex-col md:flex-row items-center justify-center gap-6">
@@ -1381,16 +1409,17 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                     <p className="text-sm text-gray-500 font-medium">Desenvolvido por <span className="text-gray-900 font-bold">Bruno Alexandre</span></p>
                     <div className="mt-2"><span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-600 border border-indigo-100 uppercase tracking-wider">Versão Beta</span></div>
                 </footer>
+                {showSubscriptionModal && <SubscriptionModal isOpen onClose={() => setShowSubscriptionModal(false)} />}
             </div>
         );
     }
 
     return (
-        <div className="flex h-screen bg-paper dark:bg-stone-900 font-sans text-ink dark:text-stone-100 overflow-hidden animate-in fade-in duration-500">
+        <div className="flex h-[100dvh] bg-paper dark:bg-stone-900 font-sans text-ink dark:text-stone-100 overflow-hidden animate-in fade-in duration-500">
             <Sidebar
                 folders={library.folders} studies={library.studies} activeStudyId={activeStudyId}
                 pendingChanges={saveStatus.state === 'saving' || saveStatus.state === 'error' || processingState.isLoading}
-                onSelectStudy={setActiveStudyId} onCreateFolder={createFolder}
+                onSelectStudy={id => { setActiveStudyId(id); setActiveTab(studiesRef.current.find(study => study.id === id)?.guide ? 'guide' : 'sources'); }} onCreateFolder={createFolder}
                 onRenameFolder={renameFolder} onCreateStudy={createStudy}
                 onDeleteStudy={deleteStudy} onDeleteFolder={deleteFolder}
                 onMoveFolder={moveFolder} onMoveStudy={moveStudy}
@@ -1401,101 +1430,70 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 onClose={() => setIsMobileMenuOpen(false)}
             />
 
-            <div className="flex-1 flex flex-col h-screen overflow-hidden relative">
-                <header className="flex justify-between items-center p-4 border-b border-gray-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm z-10">
-                    <div className="flex items-center gap-4">
-                        <button className="md:hidden text-gray-600" onClick={() => setIsMobileMenuOpen(true)}><Menu className="w-6 h-6" /></button>
-                        {activeStudy ? (
-                            <div className="flex flex-col">
-                                <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden relative">
+                <header className="relative z-20 shrink-0 border-b border-stone-200 bg-white px-3 py-2 dark:border-stone-700 dark:bg-stone-900 sm:px-5">
+                    <div className="flex items-start gap-2 sm:gap-3">
+                        <button type="button" aria-label="Abrir biblioteca" className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-stone-700 hover:bg-stone-100 dark:text-stone-100 md:hidden" onClick={() => setIsMobileMenuOpen(true)}><Menu className="h-6 w-6" /></button>
+                        <div className="min-w-0 flex-1 py-1">
+                            {activeStudy ? (
+                                <>
                                     {isEditingTitle ? (
-                                        <input autoFocus value={editTitleInput} onChange={(e) => setEditTitleInput(e.target.value)} onBlur={handleSaveTitle} onKeyDown={(e) => e.key === 'Enter' && handleSaveTitle()} className="font-bold text-xl text-gray-900 border-b border-indigo-500 outline-none bg-transparent" />
+                                        <input autoFocus aria-label="Nome do estudo" maxLength={160} value={editTitleInput} onChange={event => setEditTitleInput(event.target.value)}
+                                            onBlur={handleSaveTitle} onKeyDown={event => { if (event.key === 'Enter') handleSaveTitle(); }}
+                                            className="min-h-10 w-full rounded border border-teal-600 bg-transparent px-2 text-lg font-bold" />
                                     ) : (
-                                        <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2 group cursor-pointer" onClick={() => { setEditTitleInput(activeStudy.title); setIsEditingTitle(true); }}>
-                                            {activeStudy.title}
-                                            <Edit className="w-4 h-4 text-gray-300 opacity-0 group-hover:opacity-100 transition-opacity" />
+                                        <h1 className="text-base font-bold leading-snug sm:text-xl">
+                                            <button type="button" className="flex min-h-8 items-start gap-2 rounded text-left [overflow-wrap:anywhere]"
+                                                onClick={() => { setEditTitleInput(studyTitle(activeStudy)); setIsEditingTitle(true); }}>
+                                                <span>{studyTitle(activeStudy)}</span><Edit aria-label="Renomear" className="mt-1 h-4 w-4 shrink-0 text-teal-700 dark:text-teal-300" />
+                                            </button>
                                         </h1>
                                     )}
-                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase tracking-wider ${activeStudy.isBook ? 'bg-orange-50 text-orange-600 border-orange-100' : activeStudy.mode === StudyMode.PARETO ? 'bg-red-50 text-red-600 border-red-100' : 'bg-blue-50 text-blue-600 border-blue-100'}`}>
-                                        {activeStudy.isBook ? 'MODO LIVRO' : activeStudy.mode}
-                                    </span>
-                                </div>
-                                <p className="text-xs text-gray-500">Atualizado em {new Date(activeStudy.updatedAt).toLocaleDateString()}</p>
-                            </div>
-                        ) : (<h1 className="text-xl font-bold text-gray-400">Criar Novo Estudo</h1>)}
-                    </div>
-                    <div className="flex items-center gap-3 flex-wrap">
-                        {backupControls}
-                        {saveStatus.state !== 'idle' && (
-                            <div
-                                className={`flex items-center gap-1.5 px-2 sm:px-3 py-1 rounded-full border text-[11px] font-bold max-w-[180px] ${saveStatus.state === 'error'
-                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                    : saveStatus.state === 'saving'
-                                        ? 'bg-blue-50 text-blue-700 border-blue-100'
-                                        : 'bg-emerald-50 text-emerald-700 border-emerald-100'
-                                    }`}
-                                title={saveStatus.message}
-                            >
-                                {saveStatus.state === 'saving' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saveStatus.state === 'error' ? <X className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
-                                <span className="truncate">{saveStatus.message}</span>
-                            </div>
-                        )}
-                        <div className="flex items-center gap-2">
-                            <span
-                                className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-100 cursor-pointer hover:bg-indigo-100"
-                                onClick={() => { setInitialSettingsTab('productivity'); setShowSettingsModal(true); }}
-                                title="Configurar foco e produtividade"
-                            >
-                                🎯 Foco: {settings.focusArea || 'Geral'}
-                            </span>
-                            <button
-                                className="p-2 text-gray-500 hover:bg-gray-100 rounded-full transition-colors"
-                                onClick={() => { setInitialSettingsTab('search'); setShowSettingsModal(true); }}
-                                title="Configurações"
-                            >
-                                <Settings className="w-5 h-5" />
-                            </button>
-                        </div>
-                        <UsageBadge />
-                        <div className="relative">
-                            <button className="relative p-2 text-gray-500 hover:bg-gray-100 rounded-full transition-colors" onClick={() => setShowNotifications(!showNotifications)}>
-                                <Bell className="w-5 h-5" />
-                                {dueReviewsCount > 0 && (<span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white animate-pulse"></span>)}
-                            </button>
-                            {showNotifications && (
-                                <>
-                                    <div className="fixed inset-0 z-40" onClick={() => setShowNotifications(false)}></div>
-                                    <NotificationCenter
-                                        studies={studies}
-                                        onSelectStudy={handleOpenStudyGuide}
-                                        onClose={() => setShowNotifications(false)}
-                                        onMarkDone={handleMarkReviewDone}
-                                        onSnooze={handleSnoozeReview}
-                                        onDeleteReview={handleDeleteReview}
-                                        onEditReview={handleInitialSchedule} // Reusa a função que abre o modal
-                                    />
+                                    <p className="text-xs text-stone-600 dark:text-stone-300">{studyModeLabel(activeStudy)} · {new Date(activeStudy.updatedAt).toLocaleDateString('pt-BR')}</p>
                                 </>
-                            )}
+                            ) : <h1 className="pt-2 text-lg font-bold">Biblioteca</h1>}
                         </div>
-
-                        {activeStudy && (
-                            <button onClick={() => setShowReviewScheduler(true)} className="flex items-center gap-2 text-xs font-bold text-indigo-600 bg-indigo-50 border border-indigo-100 px-3 py-1.5 rounded-lg hover:bg-indigo-100 transition-colors"><Calendar className="w-4 h-4" /> Agendar Revisão</button>
-                        )}
+                        <div className="relative flex shrink-0 items-center gap-1">
+                            <button type="button" aria-label="Central de revisões" aria-expanded={showNotifications}
+                                className="relative grid h-11 w-11 place-items-center rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800"
+                                onClick={() => { setShowNotifications(!showNotifications); setHeaderActionsOpen(false); }}>
+                                <Bell className="h-5 w-5" />
+                                {dueReviewsCount > 0 && <span className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-red-600" />}
+                            </button>
+                            <button type="button" aria-expanded={headerActionsOpen} aria-controls="study-actions" aria-label="Mais ações do estudo"
+                                className="grid h-11 w-11 place-items-center rounded-lg border border-stone-200 text-xl font-bold hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800"
+                                onClick={() => { setHeaderActionsOpen(!headerActionsOpen); setShowNotifications(false); }}>⋯</button>
+                        </div>
                     </div>
+                    {headerActionsOpen && (
+                        <>
+                            <button type="button" aria-label="Fechar ações" tabIndex={-1} className="fixed inset-0 z-30 cursor-default" onClick={() => setHeaderActionsOpen(false)} />
+                            <div id="study-actions" onKeyDown={event => { if (event.key === 'Escape') setHeaderActionsOpen(false); }}
+                                className="absolute right-3 top-full z-40 w-72 max-w-[calc(100vw-1.5rem)] space-y-1 rounded-xl border border-stone-200 bg-white p-3 text-sm text-stone-900 shadow-xl">
+                                {activeStudy && <button type="button" onClick={() => { setHeaderActionsOpen(false); setShowReviewScheduler(true); }} className="block min-h-11 w-full rounded-lg px-3 text-left font-semibold hover:bg-stone-100">Agendar revisão</button>}
+                                <button type="button" onClick={() => { setHeaderActionsOpen(false); setInitialSettingsTab('productivity'); setShowSettingsModal(true); }} className="block min-h-11 w-full rounded-lg px-3 text-left hover:bg-stone-100">Foco e Pomodoro</button>
+                                <button type="button" onClick={() => { setHeaderActionsOpen(false); setInitialSettingsTab('search'); setShowSettingsModal(true); }} className="block min-h-11 w-full rounded-lg px-3 text-left hover:bg-stone-100">Configurações</button>
+                                <div className="flex flex-wrap items-center gap-3 border-t border-stone-200 pt-2">{backupControls}<UsageBadge /></div>
+                            </div>
+                        </>
+                    )}
+                    {showNotifications && (
+                        <>
+                            <div className="fixed inset-0 z-40" onClick={() => setShowNotifications(false)}></div>
+                            <NotificationCenter studies={studies} onSelectStudy={handleOpenStudyGuide} onClose={() => setShowNotifications(false)}
+                                onMarkDone={handleMarkReviewDone} onSnooze={handleSnoozeReview} onDeleteReview={handleDeleteReview} onEditReview={handleInitialSchedule} />
+                        </>
+                    )}
+                    {(saveStatus.state === 'saving' || saveStatus.state === 'saved') &&
+                        <p role="status" className="ml-12 text-xs font-medium text-stone-600 dark:text-stone-300 md:ml-0">{saveStatus.message}</p>}
                 </header>
                 {saveErrorBanner}
 
                 <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-900 p-4 md:p-8 scroll-smooth">
 
-                    {processingState.error && (
-                        <div className="bg-red-100 dark:bg-red-900/40 border border-red-400 dark:border-red-500 text-red-700 dark:text-red-200 px-4 py-3 rounded relative mb-6 mx-auto max-w-4xl" role="alert">
-                            <strong className="font-bold">Ocorreu um erro: </strong>
-                            <span className="block sm:inline">{processingState.error}</span>
-                            <button className="absolute top-0 bottom-0 right-0 px-4 py-3" onClick={() => setProcessingState(prev => ({ ...prev, error: null }))}>
-                                <X className="w-5 h-5 text-red-500" />
-                            </button>
-                        </div>
-                    )}
+                    {processingState.error && <ActionError message={processingState.error}
+                        onRetry={processingState.retry}
+                        onDismiss={() => setProcessingState({ isLoading: false, error: null, step: 'idle' })} />}
 
                     {activeStudy ? (
                         processingState.isLoading ? (
@@ -1610,6 +1608,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                         </div>
                                     </div>
 
+                                    {activeStudy.sources.length === 0 && <p className="mt-5 text-sm text-stone-700">Adicione uma fonte para gerar o roteiro do livro.</p>}
                                     <button onClick={handleGenerateGuide} disabled={activeStudy.sources.length === 0} className="mt-8 bg-orange-500 text-white px-8 py-4 rounded-xl font-bold text-lg shadow-lg shadow-orange-200 hover:bg-orange-600 hover:-translate-y-1 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:hover:bg-orange-500">
                                         <Play className="w-5 h-5 fill-current" />
                                         {activeStudy.sources.length > 0 ? 'Gerar Resumo do Livro' : 'Suba o livro para gerar'}
@@ -1618,22 +1617,23 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                             ) : (
                                 <div className="max-w-5xl mx-auto space-y-6">
                                     <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
-                                        <button onClick={() => setActiveTab('sources')} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'sources' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700'}`}><UploadCloud className="w-4 h-4" /> Fontes</button>
-                                        <button onClick={() => setActiveTab('guide')} disabled={!activeStudy.guide} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'guide' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><FileText className="w-4 h-4" /> Roteiro</button>
+                                        <button onClick={() => setActiveTab('sources')} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'sources' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700'}`}><UploadCloud className="w-4 h-4" /> Fontes</button>
+                                        <button onClick={() => setActiveTab('guide')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'guide' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><FileText className="w-4 h-4" /> Roteiro</button>
                                         {!isParetoStudy && (
                                             <>
-                                                <button onClick={() => setActiveTab('slides')} disabled={!activeStudy.guide} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'slides' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><Monitor className="w-4 h-4" /> Slides</button>
-                                                <button onClick={() => setActiveTab('quiz')} disabled={!activeStudy.guide} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'quiz' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}>{activeStudy.quiz ? <CheckCircle className="w-4 h-4" /> : <Lock className="w-4 h-4" />} Quiz</button>
-                                                <button onClick={() => setActiveTab('flashcards')} disabled={!activeStudy.guide} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'flashcards' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}>{activeStudy.flashcards ? <Layers className="w-4 h-4" /> : <Lock className="w-4 h-4" />} Flashcards</button>
+                                                <button onClick={() => setActiveTab('slides')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'slides' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><Monitor className="w-4 h-4" /> Slides</button>
+                                                <button onClick={() => setActiveTab('quiz')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'quiz' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}>{activeStudy.quiz ? <CheckCircle className="w-4 h-4" /> : <Lock className="w-4 h-4" />} Quiz</button>
+                                                <button onClick={() => setActiveTab('flashcards')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'flashcards' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}>{activeStudy.flashcards ? <Layers className="w-4 h-4" /> : <Lock className="w-4 h-4" />} Flashcards</button>
                                                 {/* NOVAS ABAS */}
-                                                <button onClick={() => setActiveTab('map')} disabled={!activeStudy.guide} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'map' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><Zap className="w-4 h-4" /> Mapa Mental</button>
-                                                <button onClick={() => setActiveTab('connections')} disabled={!activeStudy.guide} className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'connections' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><Globe className="w-4 h-4" /> Conexões</button>
+                                                <button onClick={() => setActiveTab('map')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'map' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><Zap className="w-4 h-4" /> Mapa Mental</button>
+                                                <button onClick={() => setActiveTab('connections')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'connections' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><Globe className="w-4 h-4" /> Conexões</button>
                                             </>
                                         )}
                                     </div>
 
                                     <div className="animate-in fade-in slide-in-from-bottom-4 duration-300">
-                                        {activeTab === 'sources' && (
+                                        {!activeStudy.guide && <p className="mb-4 text-sm text-stone-700 dark:text-stone-300">Gere o roteiro na aba Fontes para liberar as atividades.</p>}
+                                    {activeTab === 'sources' && (
                                             <div className="space-y-6">
                                                 {/* ÁREA DE INPUT: Só mostra se NÃO for Pareto COM fonte já adicionada */}
                                                 {(!isParetoStudy || activeStudy.sources.length === 0) ? (
@@ -1790,12 +1790,14 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                     <p className="text-gray-500">Escolha o nível de profundidade e sua fonte para começar.</p>
                                 </div>
                                 <div className="max-w-md mx-auto">
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Nome do estudo (opcional)</label>
+                                    <label htmlFor="study-name-input" className="block text-sm font-medium text-gray-700 mb-1">Nome do estudo (opcional)</label>
                                     <input
                                         type="text"
                                         placeholder="Ex: Anatomia do Sistema Nervoso"
                                         className="w-full px-4 py-3 border border-gray-200 rounded-xl text-gray-900 placeholder-gray-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
-                                        id="study-name-input"
+                                        id="study-name-input" value={draftTitle} maxLength={160}
+                                        onChange={event => setDraftTitle(event.target.value)}
+                                        onKeyDown={event => { if (event.key === 'Enter') handleStartSession(); }}
                                     />
                                 </div>
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1852,8 +1854,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 )}
                 {showOnboarding && (
                     <OnboardingModal
-                        onComplete={() => { setIsOnboardingComplete(true); setShowOnboarding(false); }}
-                        onCreateStudy={handleOnboardingCreateStudy}
+                        onComplete={finishWelcome}
+                        onOpenExample={openExampleStudy}
                     />
                 )}
                 {showSettingsModal && (

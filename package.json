@@ -6,7 +6,7 @@
   "scripts": {
     "test:persistence": "node --test scripts/study-persistence.test.mjs",
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/prerender.mjs",
     "lint": "eslint .",
     "preview": "vite preview",
     "cap:add:android": "npx cap add android",

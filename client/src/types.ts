@@ -83,6 +83,8 @@ export interface StudySession {
   id: string;
   folderId: string;
   title: string;
+  titleIsCustom?: boolean;
+  isExample?: boolean;
   sources: StudySource[];
   mode: StudyMode;
   isBook?: boolean;
@@ -133,6 +135,7 @@ export interface StudySource {
 export interface ProcessingState {
   isLoading: boolean;
   error: string | null;
+  retry?: () => void;
   step: 'idle' | 'transcribing' | 'analyzing' | 'generating' | 'slides' | 'quiz' | 'flashcards';
 }
 

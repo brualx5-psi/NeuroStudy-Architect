@@ -1,3 +1,4 @@
+import { ActionError } from './ActionError';
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { MessageCircle, X, Send, Bot, Sparkles, PenTool } from './Icons';
@@ -114,6 +115,7 @@ const saveChatState = (storageKey: string, messages: ChatEntry[], input: string)
 
 export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sources = [], onUsageLimit, onApplyGuideEdit }) => {
   const { planName, usage, isAdmin } = useAuth();
+  const [sendFailure, setSendFailure] = useState<{ text: string; edit: boolean; message: string } | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -146,6 +148,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sou
   // Propostas pendentes pertencem ao roteiro em que nasceram: ao trocar de estudo elas somem.
   useEffect(() => {
     setProposals({});
+    setSendFailure(null);
   }, [storageKey]);
 
   useEffect(() => {
@@ -171,6 +174,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sou
 
     const shouldEdit = (forceEditMode ?? isEditMode) && canEditGuide;
     const userMsg: ChatEntry = { id: Date.now().toString(), role: 'user', text: textToSend, timestamp: Date.now() };
+    setSendFailure(null);
     setMessages(prev => [...prev, userMsg]);
     setInput('');
     setIsLoading(true);
@@ -200,27 +204,19 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sou
         setMessages(prev => [...prev, botMsg]);
       }
     } catch (error) {
-      const fallbackText = shouldEdit
-        ? `Não consegui montar a alteração agora (${error instanceof Error ? error.message : 'erro no servidor'}). Seu roteiro segue intacto. Tente de novo ou edite à mão pelo botão "Editar" no roteiro.`
-        : `Não consegui responder agora (${error instanceof Error ? error.message : 'erro no servidor'}). Tente reenviar a pergunta; se continuar, o problema é no backend/modelo, não no seu roteiro.`;
-
-      const errorText = isUsageLimitError(error)
-        ? 'Seu limite de chat foi atingido agora. Veja as opções do plano e tente de novo depois.'
-        : fallbackText;
-
+      setMessages(prev => prev.filter(message => message.id !== userMsg.id));
       if (isUsageLimitError(error)) {
+        setInput(textToSend);
         onUsageLimit?.(error.reason as LimitReason);
       } else {
-        console.error(error);
+        console.error('[chat]', error);
+        setSendFailure({
+          text: textToSend, edit: shouldEdit,
+          message: shouldEdit
+            ? 'Não conseguimos preparar a alteração. Tente novamente ou edite diretamente no roteiro.'
+            : 'O professor virtual não conseguiu responder. Tente enviar a pergunta novamente.',
+        });
       }
-
-      const botMsg: ChatEntry = {
-        id: `${Date.now()}-chat-error`,
-        role: 'model',
-        text: errorText,
-        timestamp: Date.now()
-      };
-      setMessages(prev => [...prev, botMsg]);
     } finally { setIsLoading(false); }
   };
 
@@ -276,7 +272,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sou
   if (!isOpen) return (<button onClick={() => setIsOpen(true)} className="fixed bottom-32 md:bottom-6 right-6 w-14 h-14 bg-indigo-600 text-white rounded-full shadow-lg hover:bg-indigo-700 transition-all flex items-center justify-center z-50 print:hidden animate-bounce-subtle" title="Falar com Professor Virtual"><MessageCircle className="w-8 h-8" /></button>);
 
   return (
-    <div className="fixed bottom-32 md:bottom-6 right-6 w-96 h-[600px] max-h-[50vh] md:max-h-[85vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col z-50 overflow-hidden font-sans print:hidden animate-in slide-in-from-bottom-10 fade-in duration-300">
+    <div className="fixed bottom-32 md:bottom-6 right-3 sm:right-6 w-96 max-w-[calc(100vw-1.5rem)] h-[600px] max-h-[50vh] md:max-h-[85vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col z-50 overflow-hidden font-sans print:hidden animate-in slide-in-from-bottom-10 fade-in duration-300">
       <div className={`p-4 flex justify-between items-center text-white shrink-0 transition-colors ${isEditMode ? 'bg-amber-600' : 'bg-indigo-600'}`}>
         <div className="flex items-center gap-2"><div className="bg-white/20 p-1.5 rounded-full"><Bot className="w-5 h-5" /></div><div><h3 className="font-bold text-sm">Professor Virtual</h3><p className={`text-xs ${isEditMode ? 'text-amber-100' : 'text-indigo-200'}`}>{isEditMode ? 'Editando o roteiro (com aprovação)' : 'Socrático & Ativo'}</p></div></div>
         <div className="flex items-center gap-1">
@@ -298,6 +294,9 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sou
         </div>
       )}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-gray-50">
+        {sendFailure && <ActionError message={sendFailure.message}
+          onRetry={() => void handleSend(sendFailure.text, sendFailure.edit)}
+          onDismiss={() => { setInput(sendFailure.text); setSendFailure(null); }} />}
         {messages.map((msg) => {
           const pending = msg.proposalId ? proposals[msg.proposalId] : undefined;
 

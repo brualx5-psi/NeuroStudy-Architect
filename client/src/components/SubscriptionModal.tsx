@@ -1,3 +1,6 @@
+import { Browser } from '@capacitor/browser';
+import { Capacitor } from '@capacitor/core';
+import { ActionError } from './ActionError';
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { X, Check, Zap, Sparkles, Crown } from '../components/Icons';
@@ -17,35 +20,24 @@ const askCpfCnpj = async () => {
     await saveBillingCpfCnpj(cleaned);
     return cleaned;
   } catch (e: any) {
-    alert(`Não consegui salvar CPF/CNPJ: ${e?.message || 'erro'}`);
-    return null;
+    throw e;
   }
 };
 
-const openAsaasCheckout = async (sku: 'starter_mensal' | 'starter_anual' | 'pro_mensal' | 'pro_anual') => {
+type Sku = Parameters<typeof createAsaasCheckout>[0];
+
+const openAsaasCheckout = async (sku: Sku) => {
+  let invoiceUrl: string | null | undefined;
   try {
-    const result = await createAsaasCheckout(sku);
-    if (!result?.invoiceUrl) {
-      alert('Checkout criado, mas não consegui pegar a URL da fatura. Me chama que eu olho os logs.');
-      return;
-    }
-    window.open(result.invoiceUrl, '_blank');
-  } catch (e: any) {
-    const code = e?.code || e?.message;
-    if (code === 'cpf_required') {
-      const ok = await askCpfCnpj();
-      if (!ok) return;
-      // retry once
-      const result2 = await createAsaasCheckout(sku);
-      if (!result2?.invoiceUrl) {
-        alert('Checkout criado, mas não consegui pegar a URL da fatura.');
-        return;
-      }
-      window.open(result2.invoiceUrl, '_blank');
-      return;
-    }
-    throw e;
+    ({ invoiceUrl } = await createAsaasCheckout(sku));
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'cpf_required') throw error;
+    if (!await askCpfCnpj()) return;
+    ({ invoiceUrl } = await createAsaasCheckout(sku));
   }
+  if (!invoiceUrl) throw new Error('checkout_without_invoice');
+  if (Capacitor.isNativePlatform()) await Browser.open({ url: invoiceUrl });
+  else window.location.assign(invoiceUrl);
 };
 
 // Promo visual (marketing). Importante: o desconto real depende do link/plano/cupom no Mercado Pago.
@@ -85,7 +77,40 @@ interface SubscriptionModalProps {
 export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, onClose, onSelectPlan }) => {
   const { isPaid, profile, refreshProfile } = useAuth();
   const [isCancelling, setIsCancelling] = React.useState(false);
-  // Refresh button removed (webhook updates automatically).
+  const [billingError, setBillingError] = React.useState<{ message: string; retry: () => void } | null>(null);
+  const [checkoutLoading, setCheckoutLoading] = React.useState(false);
+
+  const beginCheckout = async (sku: Sku) => {
+    setBillingError(null);
+    setCheckoutLoading(true);
+    try {
+      await openAsaasCheckout(sku);
+    } catch (error) {
+      console.error('[billing.checkout]', error);
+      setBillingError({
+        message: 'Não foi possível abrir o pagamento. Confira seus dados e tente novamente.',
+        retry: () => void beginCheckout(sku),
+      });
+    } finally {
+      setCheckoutLoading(false);
+    }
+  };
+
+  const cancelPlan = async () => {
+    if (!confirm('Cancelar a assinatura? O acesso aos recursos pagos termina assim que o cancelamento for processado.')) return;
+    setBillingError(null);
+    setIsCancelling(true);
+    try {
+      await cancelSubscription();
+      await refreshProfile();
+      onClose();
+    } catch (error) {
+      console.error('[billing.cancel]', error);
+      setBillingError({ message: 'Não foi possível confirmar o cancelamento. Confira a assinatura ou tente novamente.', retry: () => void cancelPlan() });
+    } finally {
+      setIsCancelling(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -112,7 +137,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                 <Crown className="w-6 h-6 text-amber-300" />
               </div>
               <h2 className="text-2xl md:text-3xl font-black mb-2 tracking-tight leading-tight">
-                Tudo liberado<br />com mais capacidade
+                Mais espaço<br />para estudar
               </h2>
               <p className="text-indigo-100 text-sm mb-6 leading-relaxed font-medium">
                 O plano Pro libera o máximo de créditos e os maiores limites mensais.
@@ -157,6 +182,8 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
           </div>
 
           <div className="flex-1 p-6 bg-white flex flex-col justify-center">
+            {billingError && <ActionError message={billingError.message} onRetry={billingError.retry} onDismiss={() => setBillingError(null)} />}
+            {checkoutLoading && <p role="status" className="mb-3 text-sm text-stone-700">Abrindo o pagamento…</p>}
             {isPaid && (profile as any)?.asaas_subscription_id && (
               <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4">
                 <div className="font-extrabold text-rose-800 text-sm">Cancelar assinatura</div>
@@ -164,21 +191,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                 <button
                   type="button"
                   disabled={isCancelling}
-                  onClick={async () => {
-                    const ok = confirm('Cancelar sua assinatura agora? Você perderá o acesso aos recursos pagos assim que o cancelamento for processado.');
-                    if (!ok) return;
-                    try {
-                      setIsCancelling(true);
-                      await cancelSubscription();
-                      await refreshProfile();
-                      alert('Assinatura cancelada.');
-                      onClose();
-                    } catch (e: any) {
-                      alert(`Não foi possível cancelar: ${e?.message || 'erro'}`);
-                    } finally {
-                      setIsCancelling(false);
-                    }
-                  }}
+                  onClick={cancelPlan}
                   className="mt-3 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold disabled:opacity-60"
                 >
                   {isCancelling ? 'Cancelando...' : 'Cancelar assinatura'}
@@ -247,7 +260,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
 
                 <div className="grid grid-cols-2 gap-3">
                   <button
-                    onClick={() => { openAsaasCheckout('pro_mensal').catch((e) => alert(`Não foi possível abrir o checkout: ${e?.message || 'erro'}`)); }}
+                    disabled={checkoutLoading} onClick={() => void beginCheckout('pro_mensal')}
                     className="py-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold rounded-xl shadow-lg transition-all hover:-translate-y-0.5 active:scale-[0.98] flex flex-col items-center justify-center gap-1"
                   >
                     <span className="flex items-center gap-1">
@@ -258,7 +271,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                     <span className="text-[9px] text-indigo-300">Cancele quando quiser</span>
                   </button>
                   <button
-                    onClick={() => { openAsaasCheckout('pro_anual').catch((e) => alert(`Não foi possível abrir o checkout: ${e?.message || 'erro'}`)); }}
+                    disabled={checkoutLoading} onClick={() => void beginCheckout('pro_anual')}
                     className="py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold rounded-xl shadow-lg transition-all hover:-translate-y-0.5 active:scale-[0.98] flex flex-col items-center justify-center gap-1 relative"
                   >
                     <span className="absolute -top-2 -right-2 bg-green-500 text-[10px] font-black px-2 py-0.5 rounded-full">3 DIAS GRÁTIS</span>
@@ -327,7 +340,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
-                    onClick={() => { openAsaasCheckout('starter_mensal').catch((e) => alert(`Não foi possível abrir o checkout: ${e?.message || 'erro'}`)); }}
+                    disabled={checkoutLoading} onClick={() => void beginCheckout('starter_mensal')}
                     className="py-2.5 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition-all flex flex-col items-center gap-0.5"
                   >
                     <span>Mensal</span>
@@ -335,7 +348,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                     <span className="text-[9px] text-slate-500">Cancele quando quiser</span>
                   </button>
                   <button
-                    onClick={() => { openAsaasCheckout('starter_anual').catch((e) => alert(`Não foi possível abrir o checkout: ${e?.message || 'erro'}`)); }}
+                    disabled={checkoutLoading} onClick={() => void beginCheckout('starter_anual')}
                     className="py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-bold rounded-xl hover:from-emerald-600 hover:to-teal-600 transition-all flex flex-col items-center gap-0.5 relative"
                   >
                     <span className="absolute -top-1.5 -right-1.5 bg-amber-400 text-[8px] font-black text-amber-900 px-1.5 py-0.5 rounded-full">3 DIAS GRÁTIS</span>
@@ -368,7 +381,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
               {PROMO.enabled && (
                 <span className="block mt-1">
                   Promo: -20% só no 1º mês (mensal) para os {PROMO.firstN} primeiros — anual não entra.
-                  O desconto final depende do checkout do Mercado Pago.
+                  O desconto final aparece no checkout do Asaas.
                 </span>
               )}
             </p>

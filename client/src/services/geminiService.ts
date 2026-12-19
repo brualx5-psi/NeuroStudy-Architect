@@ -1,3 +1,4 @@
+import { PublicRequestError, requestError } from './requestError';
 import { ChatMessage, StudyGuide, SlideContent as Slide, QuizQuestion, Flashcard, StudyMode, StudySource, InputType } from '../types';
 import { supabase } from './supabase';
 
@@ -44,24 +45,25 @@ const postJson = async <T>(path: string, body: unknown, options?: { timeoutMs?: 
       signal: controller?.signal
     });
 
-    const payload = await response.json().catch(() => ({}));
+    const payload = await response.json().catch(() => null);
 
     if (!response.ok) {
       if (response.status === 402 || response.status === 429) {
         throw new UsageLimitError(
-          payload.reason || 'monthly_limit',
-          payload.message || 'Limite atingido.',
-          payload.actions || [],
+          payload?.reason || (response.status === 429 ? 'rate_limited' : 'monthly_limit'),
+          'O limite de uso foi atingido. Confira o painel ou tente novamente em alguns instantes.',
+          Array.isArray(payload?.actions) ? payload.actions : [],
           response.status
         );
       }
-      throw new Error(payload.message || 'Erro na requisicao.');
+      throw new PublicRequestError(requestError(response, payload, 'Não conseguimos concluir esta ação. Confira sua conexão e tente novamente.'));
     }
 
+    if (!payload) throw new Error('A resposta do serviço veio incompleta. Tente novamente.');
     return payload as T;
   } catch (error: any) {
     if (error?.name === 'AbortError') {
-      throw new Error('Tempo esgotado. O Professor Virtual não respondeu a tempo. Tente novamente.', { cause: error });
+      throw new Error('O serviço demorou a responder. Tente novamente em instantes.');
     }
     throw error;
   } finally {

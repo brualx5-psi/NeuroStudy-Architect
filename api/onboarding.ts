@@ -7,7 +7,8 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { getAuthContext } from './_lib/auth.js';
 import { getSupabaseAdmin } from './_lib/supabase.js';
-import { sendJson } from './_lib/http.js';
+import { getClientIp, sendJson } from './_lib/http.js';
+import { rateLimit } from './_lib/rateLimit.js';
 import { sendSignupWelcomeEmail } from './_lib/email.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
@@ -18,6 +19,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   if (req.method === 'OPTIONS') return sendJson(res, 200, {});
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'method_not_allowed' });
+
+  const funnelEvent = new URL(req.url || '/', 'http://localhost').searchParams.get('event');
+  if (funnelEvent === 'visit' || funnelEvent === 'start_click') {
+    if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') {
+      return sendJson(res, 403, { error: 'forbidden' });
+    }
+    const rate = rateLimit(`funnel:${getClientIp(req)}`, { windowMs: 60_000, limit: 60 });
+    if (!rate.allowed) return sendJson(res, 429, { error: 'rate_limited' });
+
+    const client = getSupabaseAdmin();
+    const result = client && await client.rpc('count_funnel_visit', { p_event: funnelEvent });
+    if (!result || result.error) {
+      console.error('[funnel] public event unavailable', result?.error?.code);
+      return sendJson(res, 503, { error: 'unavailable' });
+    }
+    return sendJson(res, 200, { ok: true });
+  }
 
   const auth = await getAuthContext(req);
   if (!auth?.userId) return sendJson(res, 401, { error: 'unauthorized' });

@@ -1,3 +1,4 @@
+import { FREE_FEYNMAN_LIMIT } from '../config/planLimits';
 
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { supabase } from '../services/supabase';
@@ -534,7 +535,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (isAdmin) return true;
         if (isPaid) return true;
         if (!usage) return true;
-        return usage.feynman_used < 3;
+        return usage.month !== getCurrentMonth() || usage.feynman_used < FREE_FEYNMAN_LIMIT;
     };
 
     const incrementUsage = async (updates: Partial<Record<UsageMetric, number>>) => {

@@ -1,10 +1,6 @@
 import React from 'react';
-import { ArrowLeft, Scale, Shield, CreditCard, Mail } from 'lucide-react';
-import { PLAN_LIMITS, PLAN_PRICES, PlanName } from '../config/planLimits';
-
-interface TermsPageProps {
-    onBack?: () => void;
-}
+import { Scale, Shield, CreditCard, Mail } from 'lucide-react';
+import { FREE_FEYNMAN_LIMIT, PLAN_LIMITS, PLAN_PRICES, PlanName } from '../config/planLimits';
 
 const formatNumber = (value: number) => value.toLocaleString('pt-BR');
 
@@ -35,40 +31,25 @@ const planCards: Array<{
     }
 ];
 
-export const TermsPage: React.FC<TermsPageProps> = ({ onBack }) => {
-    const handleBack = () => {
-        if (onBack) {
-            onBack();
-        } else {
-            window.history.back();
-        }
-    };
-
+export function TermsPage() {
     return (
-        <div className="min-h-screen bg-gradient-to-br from-slate-50 to-indigo-50/30">
+        <div className="min-h-screen bg-paper">
             <div className="max-w-4xl mx-auto px-4 py-12">
                 {/* Header */}
                 <div className="mb-8">
-                    <button
-                        onClick={handleBack}
-                        className="flex items-center gap-2 text-indigo-600 hover:text-indigo-700 font-medium mb-6 transition-colors"
-                    >
-                        <ArrowLeft className="w-4 h-4" />
-                        Voltar
-                    </button>
                     <div className="flex items-center gap-4 mb-4">
                         <div className="p-3 bg-indigo-600 rounded-xl">
                             <Scale className="w-8 h-8 text-white" />
                         </div>
                         <div>
                             <h1 className="font-serif text-3xl font-black text-slate-900">Termos de Uso</h1>
-                            <p className="text-slate-500">Última atualização: Janeiro de 2026</p>
+                            <p className="text-slate-500">Última atualização: Dezembro de 2026</p>
                         </div>
                     </div>
                 </div>
 
                 {/* Content */}
-                <div className="bg-white rounded-2xl shadow-xl border border-slate-100 p-8 md:p-12 space-y-8">
+                <div className="bg-white rounded-2xl shadow-xl border border-slate-100 p-5 sm:p-8 md:p-12 space-y-8">
 
                     {/* Intro */}
                     <section>
@@ -108,13 +89,13 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onBack }) => {
                     </section>
 
                     {/* 3. Planos */}
-                    <section>
+                    <section id="planos-e-limites">
                         <h2 className="text-xl font-bold text-slate-900 mb-4 flex items-center gap-2">
                             <CreditCard className="w-5 h-5 text-indigo-600" />
                             Planos, Preços e Limites de Uso
                         </h2>
                         <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-                            O NeuroStudy possui plano gratuito e planos pagos com limites mensais diferentes. Os limites não são ilimitados: eles existem para manter a qualidade, estabilidade e custo de processamento da IA.
+                            O NeuroStudy oferece um plano gratuito e planos pagos. Cada plano tem as cotas descritas abaixo e no painel de uso.
                         </p>
                         <div className="grid md:grid-cols-3 gap-4">
                             {planCards.map(({ plan, title, subtitle, highlight, annualPrice }) => {
@@ -143,6 +124,7 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onBack }) => {
                                             <li>• Até {formatNumber(limits.youtube_minutes_per_video)} min por vídeo</li>
                                             <li>• {formatNumber(limits.web_research)} pesquisas web/mês</li>
                                             <li>• {formatNumber(limits.chat_messages)} mensagens no chat/mês</li>
+                                            <li>{isFree ? `• ${FREE_FEYNMAN_LIMIT} explicações de Feynman/mês` : '• Feynman dentro da cota de IA do plano'}</li>
                                         </ul>
                                     </div>
                                 );
@@ -186,7 +168,7 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onBack }) => {
                             </ul>
                         </div>
                         <p className="text-slate-600 text-sm leading-relaxed">
-                            <strong>Uso Legítimo Recomendado:</strong> Processar conteúdo que você adquiriu legalmente (cursos comprados, aulas da faculdade onde você está matriculado, vídeos públicos educacionais) para criação de materiais de estudo pessoal está geralmente protegido pela doutrina do uso justo/legítimo.
+                            <strong>Uso Legítimo Recomendado:</strong> Use fontes cuja licença, autorização ou condição de uso permita o processamento. Consulte as regras da fonte ao adicionar cursos, aulas e vídeos.
                         </p>
                     </section>
 
@@ -255,7 +237,7 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onBack }) => {
                 </div>
 
                 {/* Footer */}
-                <p className="text-center text-slate-400 text-sm mt-8">
+                <p className="text-center text-slate-600 text-sm mt-8">
                     © 2026 NeuroStudy. Todos os direitos reservados.
                 </p>
             </div>

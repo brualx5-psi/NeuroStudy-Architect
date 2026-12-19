@@ -1,4 +1,5 @@
-﻿import React from 'react';
+import { FREE_FEYNMAN_LIMIT } from '../config/planLimits';
+import React from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 interface UsageMeterProps {
@@ -10,7 +11,7 @@ interface UsageMeterProps {
 export const UsageMeter: React.FC<UsageMeterProps> = ({ type, showLabel = true, compact = false }) => {
     const { usage, limits, isPaid } = useAuth();
 
-    if (!usage) return null;
+    if (!usage || (type === 'feynman' && isPaid)) return null;
 
     const config: Record<string, { label: string; used: number; max: number; icon: string; unit?: string }> = {
         roadmaps: {
@@ -22,7 +23,7 @@ export const UsageMeter: React.FC<UsageMeterProps> = ({ type, showLabel = true, 
         feynman: {
             label: 'Feynman',
             used: usage.feynman_used,
-            max: isPaid ? 100 : 3,
+            max: FREE_FEYNMAN_LIMIT,
             icon: '🧠'
         },
         youtube: {
