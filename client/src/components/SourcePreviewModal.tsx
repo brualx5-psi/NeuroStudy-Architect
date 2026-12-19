@@ -1,3 +1,4 @@
+import { ActionError } from './ActionError';
 import React, { useEffect, useMemo, useState } from 'react';
 import { StudySource, InputType } from '../types';
 import { X, FileText, Globe, Video, Image as ImageIcon } from './Icons';
@@ -21,6 +22,7 @@ interface SourcePreviewModalProps {
 }
 
 export const SourcePreviewModal: React.FC<SourcePreviewModalProps> = ({ source, onClose }) => {
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const [preview, setPreview] = useState<LinkPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -64,7 +66,8 @@ export const SourcePreviewModal: React.FC<SourcePreviewModalProps> = ({ source, 
       })
       .catch((error) => {
         if (!active) return;
-        setPreviewError(error?.message || 'Nao foi possivel carregar o preview.');
+        console.error('[source.preview]', error);
+        setPreviewError('Não conseguimos carregar a prévia. Confira se a fonte está acessível.');
       })
       .finally(() => {
         if (!active) return;
@@ -74,7 +77,7 @@ export const SourcePreviewModal: React.FC<SourcePreviewModalProps> = ({ source, 
     return () => {
       active = false;
     };
-  }, [source]);
+  }, [source, previewAttempt]);
 
   const getPreviewPdfLabel = () => {
     const metadata = source.pdfPageSelection;
@@ -236,9 +239,7 @@ export const SourcePreviewModal: React.FC<SourcePreviewModalProps> = ({ source, 
             )}
 
             {previewError && !previewLoading && (
-              <div className="text-center py-6 text-gray-400">
-                {previewError}
-              </div>
+              <ActionError message={previewError} onRetry={() => setPreviewAttempt(value => value + 1)} />
             )}
 
             {!previewLoading && !previewError && displaySummary && (

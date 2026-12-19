@@ -1,4 +1,5 @@
 import React from 'react';
+import { studyTitle } from '../services/studyLibrary';
 import { StudySession, StudyMode } from '../types';
 import { Clock, Calendar, CheckCircle, Trash, BookOpen, Target, Layers, X, Edit, FileText } from './Icons';
 
@@ -30,8 +31,6 @@ const formatReviewDate = (timestamp: number) => {
     const date = new Date(timestamp);
     return date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
 };
-
-const getStudyDisplayTitle = (study: StudySession) => study.guide?.title || study.title || 'Estudo sem título';
 
 export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     studies,
@@ -80,7 +79,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     const renderReviewCard = (study: StudySession, tone: 'due' | 'upcoming' | 'later') => {
         const typeInfo = getTypeInfo(study);
         const dateBadge = getDateBadge(study);
-        const title = getStudyDisplayTitle(study);
+        const title = studyTitle(study);
         const borderClass = tone === 'due' ? 'border-red-100' : tone === 'upcoming' ? 'border-indigo-100' : 'border-gray-100';
         const hoverClass = tone === 'due' ? 'hover:bg-red-50/40' : 'hover:bg-indigo-50/60';
 
@@ -123,7 +122,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     };
 
     return (
-        <div className="absolute top-16 right-4 md:right-8 w-80 md:w-96 bg-white rounded-xl shadow-2xl border border-gray-200 overflow-hidden z-50 animate-in slide-in-from-top-2 fade-in">
+        <div className="absolute top-16 right-4 md:right-8 w-80 max-w-[calc(100vw-2rem)] md:w-96 bg-white rounded-xl shadow-2xl border border-gray-200 overflow-hidden z-50 animate-in slide-in-from-top-2 fade-in">
             <div className="bg-gray-50 p-3 border-b border-gray-200 flex justify-between items-center">
                 <h3 className="font-bold text-gray-700 text-sm flex items-center gap-2"><Clock className="w-4 h-4" /> Central das Revisões</h3>
                 <div className="flex items-center gap-2">

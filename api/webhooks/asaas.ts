@@ -1,3 +1,4 @@
+import { recordFirstPayment } from '../_lib/funnel.js';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { getSupabaseAdmin } from '../_lib/supabase.js';
 import { sendJson, readJson } from '../_lib/http.js';
@@ -190,6 +191,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       // For paid events, we accept switching to a new subscriptionId (user re-subscribed),
       // but we still record the new subscriptionId as the official one.
       const result = await updateUserPlanById(userId, plan, subscriptionId);
+      if (result.ok) await recordFirstPayment(userId);
 
       await logWebhookEvent({
         eventId,

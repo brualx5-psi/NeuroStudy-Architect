@@ -452,7 +452,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
                           await refreshProfile();
                           alert('Assinatura cancelada.');
                         } catch (e: any) {
-                          alert(`Não foi possível cancelar: ${e?.message || 'erro'}`);
+                          console.error('[billing.cancel]', e);
+                          alert('Não foi possível confirmar o cancelamento. Tente novamente ou escreva para suporte@neurostudy.com.br.');
                         } finally {
                           setIsCancelling(false);
                         }

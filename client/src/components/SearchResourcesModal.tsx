@@ -1,3 +1,5 @@
+import { ActionError } from './ActionError';
+import { requestError } from '../services/requestError';
 ﻿import React, { useState, useEffect } from 'react';
 import { Search, BookOpen, FileText, Plus, X, Globe, Loader2, HelpCircle, Shield, Crown } from './Icons';
 import { useAuth } from '../contexts/AuthContext';
@@ -56,12 +58,12 @@ const postApi = async <T,>(path: string, body: unknown): Promise<T> => {
         if (response.status === 402 || response.status === 429) {
             throw new UsageLimitError(
                 payload.reason || 'monthly_limit',
-                payload.message || 'Limite atingido.',
+                'Limite de uso atingido. Confira seu plano ou tente mais tarde.',
                 payload.actions || [],
                 response.status
             );
         }
-        throw new Error(payload.message || 'Erro na requisicao.');
+        throw new Error(requestError(response, payload, 'Não foi possível consultar a pesquisa. Tente novamente.'));
     }
     return payload as T;
 };
@@ -173,6 +175,7 @@ export const SearchResourcesModal: React.FC<SearchResourcesModalProps> = ({ onCl
     const [results, setResults] = useState<SearchResult[]>([]);
     const [filter, setFilter] = useState<'ALL' | 'GUIDELINE' | 'META' | 'RCT'>('ALL'); // Filtro de Tipo de Estudo
     const [loading, setLoading] = useState(false);
+    const [failedAction, setFailedAction] = useState<{ message: string; retry: () => void } | null>(null);
     const [hasSearched, setHasSearched] = useState(false);
 
     // Seletor de fonte (auto, pubmed, openalex, grounding)
@@ -458,6 +461,7 @@ RESUMO: [1 frase sobre a qualidade da diretriz]`;
             return;
         }
 
+        setFailedAction(null);
         setDeepResearchLoading(true);
         setDeepResearchInsight(null);
         setHasSearched(true);
@@ -466,6 +470,7 @@ RESUMO: [1 frase sobre a qualidade da diretriz]`;
         try {
             // 1. Primeiro faz a busca normal para pegar artigos
             const searchResponse = await fetch(`https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=20&sort=cited_by_count:desc`);
+            if (!searchResponse.ok) throw new Error(`OpenAlex HTTP ${searchResponse.status}`);
             const searchData = await searchResponse.json();
 
             if (!searchData.results || searchData.results.length === 0) {
@@ -529,6 +534,10 @@ Responda de forma concisa e útil para um estudante. Use bullet points. Máximo 
             if (isUsageLimitError(error)) {
                 onUsageLimit?.(error.reason as LimitReason);
             }
+            if (!isUsageLimitError(error)) setFailedAction({
+                message: 'A pesquisa aprofundada ficou indisponível. Tente novamente ou faça uma busca simples.',
+                retry: () => void handleDeepResearch(),
+            });
             console.error('Erro no Deep Research:', error);
             setDeepResearchInsight('Erro ao executar Deep Research. Tente novamente.');
         } finally {
@@ -604,6 +613,7 @@ Responda de forma concisa e útil para um estudante. Use bullet points. Máximo 
             return;
         }
 
+        setFailedAction(null);
         setLoading(true);
         setHasSearched(true);
         setResults([]);
@@ -612,6 +622,7 @@ Responda de forma concisa e útil para um estudante. Use bullet points. Máximo 
         try {
             if (activeTab === 'book') {
                 const response = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=40&langRestrict=pt`);
+                if (!response.ok) throw new Error(`Pesquisa HTTP ${response.status}`);
                 const data = await response.json();
 
                 if (data.items) {
@@ -653,7 +664,8 @@ Responda de forma concisa e útil para um estudante. Use bullet points. Máximo 
                     // === OPENALEX ===
                 } else if (effectiveSource === 'openalex') {
                     const response = await fetch(`https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=30&sort=cited_by_count:desc`);
-                    const data = await response.json();
+                    if (!response.ok) throw new Error(`Pesquisa HTTP ${response.status}`);
+                const data = await response.json();
                     if (data.results) {
                         const formatted: SearchResult[] = data.results.map((item: any) => {
                             const reliability = calculateReliability(item.display_name || item.title, '', 'openalex');
@@ -751,6 +763,7 @@ IMPORTANTE:
                             console.error('Erro ao parsear resposta da IA:', parseError);
                             // Fallback para OpenAlex se falhar
                             const fallbackResponse = await fetch(`https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=20&sort=cited_by_count:desc`);
+                            if (!fallbackResponse.ok) throw new Error(`OpenAlex HTTP ${fallbackResponse.status}`);
                             const fallbackData = await fallbackResponse.json();
                             if (fallbackData.results) {
                                 const formatted: SearchResult[] = fallbackData.results.map((item: any) => {
@@ -775,12 +788,13 @@ IMPORTANTE:
                             onUsageLimit?.(geminiError.reason as LimitReason);
                             return;
                         }
-                        console.error('Erro no grounding da IA:', geminiError);
+                        throw geminiError;
                     }
                 } // Fecha else do grounding
 
             } else {
                 const response = await fetch(`https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&origin=*&srlimit=40`);
+                if (!response.ok) throw new Error(`Pesquisa HTTP ${response.status}`);
                 const data = await response.json();
                 if (data.query?.search) {
                     const formatted: SearchResult[] = data.query.search.map((item: any) => ({
@@ -795,7 +809,12 @@ IMPORTANTE:
                 }
             }
         } catch (error) {
-            console.error("Erro na busca:", error);
+            console.error('[research.search]', error);
+            if (isUsageLimitError(error)) onUsageLimit?.(error.reason as LimitReason);
+            else setFailedAction({
+                message: 'Não conseguimos consultar esta base. Tente novamente ou escolha outra fonte.',
+                retry: () => void handleSearch(),
+            });
         } finally {
             setLoading(false);
         }
@@ -1128,6 +1147,7 @@ IMPORTANTE:
 
                 {/* Results */}
                 <div className="flex-1 overflow-y-auto p-6 bg-slate-100/50">
+                    {failedAction && <ActionError message={failedAction.message} onRetry={failedAction.retry} onDismiss={() => setFailedAction(null)} />}
                     {filteredResults.length > 0 ? (
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                             {filteredResults.map((item) => (
@@ -1294,7 +1314,7 @@ IMPORTANTE:
                                     <p className="text-indigo-600 font-bold mb-1">{deepResearchLoading ? 'Analisando com IA...' : 'Filtrando o melhor conteúdo...'}</p>
                                     <p className="text-xs">{deepResearchLoading ? 'Deep Research em andamento. Aguarde.' : 'Priorizando Guidelines e Revisões Sistemáticas.'}</p>
                                 </div>
-                            ) : hasSearched ? (
+                            ) : failedAction ? null : hasSearched ? (
                                 <div className="text-center max-w-md mx-auto">
                                     <Search className="w-16 h-16 mx-auto mb-4 opacity-20" />
                                     <p className="font-bold text-gray-600 mb-2">

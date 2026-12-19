@@ -3,66 +3,11 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
-  <title>NeuroStudy Architect</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- public-meta:start --><title>NeuroStudy | Roteiros de estudo com revisão espaçada</title><!-- public-meta:end -->
   <script>
     // Polyfill leve: não inventa NODE_ENV
     window.process = window.process || { env: {} };
-  </script>
-  <!-- Tailwind CDN com configuração inline -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    // Paleta NeuroStudy — identidade "artigo científico".
-    // O app roda no Tailwind Play CDN com este config inline (não há tailwind.config.js),
-    // então redefinir as famílias abaixo reescreve todos os usos já existentes nos
-    // componentes — indigo/purple/violet/blue/emerald — sem tocar em nenhum deles.
-    // As escalas abaixo estao deslocadas um passo para o escuro em relacao ao Tailwind
-    // padrao. Motivo: o tom -600 e de longe o mais usado no app (botoes e links), e
-    // teal-600 puro da apenas 3.7:1 com texto branco — reprova no WCAG AA. Deslocando,
-    // -600 cai em #0f766e e sobe para 5.5:1.
-    const teal = {
-      50: '#f0fdfa', 100: '#ccfbf1', 200: '#99f6e4', 300: '#5eead4', 400: '#14b8a6',
-      500: '#0d9488', 600: '#0f766e', 700: '#115e59', 800: '#134e4a', 900: '#042f2e', 950: '#022c22'
-    };
-    // Parceiro tonal dos gradientes (era purple/violet): mais um passo abaixo do teal,
-    // para que "from-indigo-600 to-purple-700" continue lendo como gradiente.
-    const tealDeep = {
-      50: '#f0fdfa', 100: '#ccfbf1', 200: '#99f6e4', 300: '#5eead4', 400: '#0d9488',
-      500: '#0f766e', 600: '#115e59', 700: '#134e4a', 800: '#042f2e', 900: '#022c22', 950: '#012620'
-    };
-    // Irmao frio nos gradientes (era blue) e cor categorica em Quiz/MindMap.
-    const cyan = {
-      50: '#ecfeff', 100: '#cffafe', 200: '#a5f3fc', 300: '#67e8f9', 400: '#06b6d4',
-      500: '#0891b2', 600: '#0e7490', 700: '#155e75', 800: '#164e63', 900: '#083344', 950: '#052b38'
-    };
-    // Sucesso (era emerald): mais amarelado que a primaria e escurecido pelo mesmo
-    // motivo de contraste — branco sobre green-600 puro dava 3.3:1.
-    const green = {
-      50: '#f0fdf4', 100: '#dcfce7', 200: '#bbf7d0', 300: '#86efac', 400: '#22c55e',
-      500: '#16a34a', 600: '#15803d', 700: '#166534', 800: '#14532d', 900: '#052e16', 950: '#031c0d'
-    };
-
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            primary: teal,
-            indigo: teal,
-            purple: tealDeep,
-            violet: tealDeep,
-            blue: cyan,
-            emerald: green,
-            paper: '#fdfbf7',
-            ink: { DEFAULT: '#1c1917', soft: '#57534e', faint: '#a8a29e' }
-          },
-          fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            serif: ['Merriweather', 'serif']
-          }
-        }
-      }
-    };
   </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <style>

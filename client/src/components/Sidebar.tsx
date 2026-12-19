@@ -1,4 +1,5 @@
-﻿import React, { useState } from 'react';
+import { primaryStudySource, studyModeLabel, studyTitle } from '../services/studyLibrary';
+import React, { useState } from 'react';
 import { Folder, StudySession } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { FolderIcon, Plus, FileText, ChevronDown, Trash, X, Edit, CornerDownRight, GraduationCap, NeuroLogo, Search, Layers, BookOpen, Target, LogOut, User } from './Icons';
@@ -154,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     // Filtro de busca
     const filteredFolders = searchQuery ? currentLevelFolders.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase())) : currentLevelFolders;
-    const filteredStudies = searchQuery ? currentLevelStudies.filter(s => s.title.toLowerCase().includes(searchQuery.toLowerCase())) : currentLevelStudies;
+    const filteredStudies = searchQuery ? currentLevelStudies.filter(s => (studyTitle(s) + " " + (primaryStudySource(s)?.name || "")).toLowerCase().includes(searchQuery.toLowerCase())) : currentLevelStudies;
 
     if (filteredFolders.length === 0 && filteredStudies.length === 0 && creatingSubfolderIn !== parentId) {
       return null;
@@ -306,12 +307,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
 
         {/* Studies at the root of this section (without folder) */}
-        {filteredStudies.map(study => (
-          <div key={study.id} draggable onDragStart={(e) => handleDragStart(e, 'STUDY', study.id)} onClick={() => onSelectStudy(study.id)} className={`mt-1 flex items-center justify-between px-2 py-1.5 rounded text-sm cursor-pointer border-l-2 transition-all ${activeStudyId === study.id ? `bg-white ${themeColor.replace('text-', 'text-').replace('fill-', 'border-')} font-medium shadow-sm` : 'border-transparent text-gray-600 hover:bg-gray-50'}`}>
-            <div className="flex items-center gap-2 truncate"><FileText className="w-3 h-3" /> <span className="truncate">{study.title}</span></div>
-            <button onClick={(e) => { e.stopPropagation(); onDeleteStudy(study.id); }} className="text-gray-300 hover:text-red-500"><Trash className="w-3 h-3" /></button>
-          </div>
-        ))}
+        {filteredStudies.map(study => {
+          const title = studyTitle(study);
+          const source = primaryStudySource(study);
+          const selected = activeStudyId === study.id;
+          return (
+            <article key={study.id} draggable onDragStart={event => handleDragStart(event, 'STUDY', study.id)}
+              className={`mt-1 flex min-w-0 items-start rounded-lg border border-stone-200 bg-white ${selected ? 'ring-2 ring-teal-600' : ''}`}>
+              <button type="button" aria-current={selected ? 'true' : undefined} onClick={() => onSelectStudy(study.id)}
+                className="min-h-11 min-w-0 flex-1 rounded-lg px-2 py-2 text-left text-stone-800 hover:bg-teal-50">
+                <span className="block break-words text-sm font-semibold">{title}</span>
+                <span className="mt-1 block break-words text-xs text-stone-700">{source?.name || 'Sem fonte'} </span>
+                <span className="mt-1 block text-xs text-stone-600">
+                  {new Date(study.createdAt || study.updatedAt).toLocaleDateString('pt-BR')} · {studyModeLabel(study)}
+                </span>
+                <span className="mt-1 block text-xs font-semibold text-teal-900">
+                  {study.isExample ? 'Exemplo' : study.guide ? 'Roteiro pronto' : source ? 'Aguardando roteiro' : 'Rascunho'}
+                </span>
+              </button>
+              <button type="button" onClick={() => onDeleteStudy(study.id)} aria-label={`Mover ${title} para a lixeira`}
+                className="grid h-11 w-9 shrink-0 place-items-center rounded-lg text-stone-600 hover:bg-red-50 hover:text-red-800">
+                <Trash className="h-4 w-4" />
+              </button>
+            </article>
+          );
+        })}
       </div>
     );
   };

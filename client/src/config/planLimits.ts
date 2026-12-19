@@ -84,3 +84,5 @@ export const PLAN_LIMITS: Record<PlanName, PlanLimits> = {
     }
   }
 };
+
+export const FREE_FEYNMAN_LIMIT = 3;

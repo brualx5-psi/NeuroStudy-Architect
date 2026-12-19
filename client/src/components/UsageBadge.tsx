@@ -1,4 +1,5 @@
-﻿import React, { useState, useRef, useEffect } from 'react';
+import { FREE_FEYNMAN_LIMIT } from '../config/planLimits';
+import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { SubscriptionModal } from './SubscriptionModal';
 
@@ -35,7 +36,7 @@ export const UsageBadge: React.FC = () => {
     const items = [
         { icon: '📚', label: 'Roteiros', used: usage.roadmaps_created, max: limits.roadmaps },
         { icon: '📹', label: 'Vídeo', used: usage.youtube_minutes_used, max: limits.youtube_minutes, unit: 'min' },
-        { icon: '🧠', label: 'Feynman', used: usage.feynman_used, max: isPaid ? 100 : 3 },
+        ...(!isPaid ? [{ icon: '🧠', label: 'Feynman', used: usage.feynman_used, max: FREE_FEYNMAN_LIMIT }] : []),
         { icon: '🔍', label: 'Pesquisa Web', used: usage.web_research_used, max: limits.web_research },
     ];
 

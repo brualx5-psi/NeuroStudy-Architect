@@ -1,3 +1,4 @@
+import { requestError } from './requestError';
 import { supabase } from './supabase';
 import { InputType } from '../types';
 
@@ -30,8 +31,7 @@ const postJson = async <T>(path: string, body: unknown): Promise<T> => {
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = typeof payload?.message === 'string' ? payload.message : 'Falha ao carregar preview.';
-    throw new Error(message);
+    throw new Error(requestError(response, payload, 'Não foi possível abrir a prévia. Confira o link e tente novamente.'));
   }
   return payload as T;
 };

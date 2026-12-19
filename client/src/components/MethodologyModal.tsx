@@ -73,7 +73,7 @@ export const MethodologyModal: React.FC<MethodologyModalProps> = ({ onClose, onC
                   </div>
                   <div className="bg-black/20 p-4 rounded-xl">
                     <p className="font-bold text-indigo-200 mb-1">NeuroStudy não estuda por você.</p>
-                    <p className="text-white/80">Ele cria o <strong>roteiro perfeito</strong> para você estudar.</p>
+                    <p className="text-white/80">Ele organiza seu material em um <strong>roteiro de estudo</strong>.</p>
                   </div>
                 </div>
               </div>

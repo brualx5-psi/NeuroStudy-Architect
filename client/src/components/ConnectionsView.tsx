@@ -1,3 +1,4 @@
+import { ActionError } from './ActionError';
 import React, { useState } from 'react';
 import { StudyGuide } from '../types';
 import { generateTool, isUsageLimitError } from '../services/geminiService';
@@ -11,6 +12,7 @@ interface ConnectionsViewProps {
 }
 
 export const ConnectionsView: React.FC<ConnectionsViewProps> = ({ guide, onUpdateGuide, onUsageLimit }) => {
+  const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [selectedDomain, setSelectedDomain] = useState<string>('');
   const [customInput, setCustomInput] = useState('');
@@ -24,6 +26,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({ guide, onUpdat
       return;
     }
 
+    setFailed(false);
     setLoading(true);
     try {
       const content = await generateTool('interdisciplinary', guide.title, JSON.stringify(guide.coreConcepts), domain);
@@ -39,7 +42,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({ guide, onUpdat
         return;
       }
       console.error(e);
-      alert("Erro ao gerar conexão.");
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -56,6 +59,7 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({ guide, onUpdat
           </div>
         </div>
 
+        {failed && <ActionError message="Não foi possível gerar a conexão. Confira a área escolhida e tente novamente." onRetry={() => void handleGenerate()} />}
         {guide.tools?.interdisciplinary ? (
           <div className="animate-in fade-in slide-in-from-bottom-4 space-y-6">
             <div className="prose prose-blue max-w-none bg-blue-50/50 p-6 rounded-2xl border border-blue-100 text-slate-700 leading-relaxed text-lg">

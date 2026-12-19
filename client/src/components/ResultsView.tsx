@@ -1,3 +1,5 @@
+import { ActionError } from './ActionError';
+import { FREE_FEYNMAN_LIMIT } from '../config/planLimits';
 import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { StudyGuide, CoreConcept } from '../types';
@@ -82,6 +84,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     const { isPaid, canUseFeynman, incrementUsage, usage } = useAuth();
 
     // Estado para controlar qual conceito está carregando/expandido
+    const [insightRetry, setInsightRetry] = useState<(() => void) | null>(null);
     const [insightLoading, setInsightLoading] = useState<number | null>(null);
     const [expandedConcepts, setExpandedConcepts] = useState<Set<number>>(new Set());
     const [activeInsightTab, setActiveInsightTab] = useState<Record<number, 'feynman' | 'example' | 'interdisciplinary'>>({});
@@ -133,6 +136,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         if (tab === 'interdisciplinary' && !customDomain && concept.tools?.interdisciplinary) return;
 
         // Se não tem, gera
+        if (insightLoading !== null) return;
+        setInsightRetry(null);
         setInsightLoading(index);
         try {
             let toolType: 'explainLikeIm5' | 'realWorldApplication' | 'interdisciplinary';
@@ -166,7 +171,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 onUsageLimit?.(error.reason as LimitReason);
             } else {
                 console.error(error);
-                alert("Erro ao gerar insight.");
+                setInsightRetry(() => () => void handleInsightTabClick(index, tab, concept, customDomain));
             }
         } finally {
             setInsightLoading(null);
@@ -238,7 +243,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     }
 
     return (
-        <div className={`max-w-5xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 ${isHudCollapsed ? 'pb-32' : 'pb-64'}`}> {/* Ajusta espaço para a barra fixa */}
+        <div className={`max-w-5xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 ${isHudCollapsed ? 'pb-32' : 'pb-64'}`}>
+            {insightRetry && <ActionError message="Não conseguimos gerar a explicação. Aguarde alguns instantes e tente novamente."
+                onRetry={insightRetry} onDismiss={() => setInsightRetry(null)} />} {/* Ajusta espaço para a barra fixa */}
 
             {/* CSS Animations for HUD */}
             <style>{`
@@ -262,7 +269,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         <span className={`inline - block px - 3 py - 1 rounded - full text - xs font - bold uppercase tracking - wider mb - 2 ${isBook ? 'bg-orange-100 text-orange-700' : isParetoOnly ? 'bg-red-100 text-red-700' : 'bg-indigo-100 text-indigo-700'} `}>
                             {isBook ? 'Resumo de Livro (NeuroStudy)' : isParetoOnly ? 'Modo Pareto 80/20' : 'Roteiro de Estudo'}
                         </span>
-                        <h1 className="font-serif text-3xl md:text-4xl font-extrabold text-gray-900 leading-tight">{guide.title}</h1>
+                        <h2 className="font-serif text-3xl md:text-4xl font-extrabold text-gray-900 leading-tight [overflow-wrap:anywhere]">{guide.title}</h2>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                         {/* Edição manual: o usuário ajusta o roteiro com as próprias palavras */}
@@ -370,7 +377,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                             <button onClick={() => handleInsightTabClick(idx, 'feynman', concept)} className={`shrink - 0 px - 4 py - 2 rounded - lg text - xs font - bold flex items - center gap - 2 transition - all ${activeInsightTab[idx] === 'feynman' ? 'bg-green-50 text-green-700 shadow-sm ring-1 ring-green-200' : 'text-gray-400 hover:bg-gray-50'} `}>
                                                 <Smile className="w-4 h-4" />
                                                 Feynman
-                                                {!isPaid && <span className="text-[9px] bg-slate-100 px-1 rounded ml-1">{(usage?.feynman_used || 0)}/3</span>}
+                                                {!isPaid && <span className="text-[9px] bg-slate-100 px-1 rounded ml-1">{(usage?.feynman_used || 0)}/{FREE_FEYNMAN_LIMIT}</span>}
                                             </button>
                                             <button onClick={() => handleInsightTabClick(idx, 'example', concept)} className={`shrink - 0 px - 4 py - 2 rounded - lg text - xs font - bold flex items - center gap - 2 transition - all ${activeInsightTab[idx] === 'example' ? 'bg-blue-50 text-blue-700 shadow-sm ring-1 ring-blue-200' : 'text-gray-400 hover:bg-gray-50'} `}><Target className="w-4 h-4" /> Aplicação</button>
                                             <button onClick={() => handleInsightTabClick(idx, 'interdisciplinary', concept)} className={`shrink - 0 px - 4 py - 2 rounded - lg text - xs font - bold flex items - center gap - 2 transition - all ${activeInsightTab[idx] === 'interdisciplinary' ? 'bg-purple-50 text-purple-700 shadow-sm ring-1 ring-purple-200' : 'text-gray-400 hover:bg-gray-50'} `}><Layers className="w-4 h-4" /> Conexão</button>

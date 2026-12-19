@@ -1,43 +1,58 @@
 import React, { useState } from 'react';
 import { StudyArea, Purpose, ExamType } from '../types';
 import { saveProfile, LABELS } from '../services/userProfileService';
-import { ChevronRight, Sparkles } from './Icons';
+import { ActionError } from './ActionError';
+import { EXAMPLE_GUIDE, EXAMPLE_SOURCE_NAME } from '../config/exampleStudy';
+import { Sparkles } from './Icons';
 
 interface OnboardingModalProps {
     onComplete: () => void;
-    onCreateStudy: () => void;
+    onOpenExample: () => void;
 }
 
-export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete, onCreateStudy }) => {
-    const [step, setStep] = useState(1);
+export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete, onOpenExample }) => {
+    const [personalize, setPersonalize] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
     const [studyArea, setStudyArea] = useState<StudyArea | null>(null);
     const [purpose, setPurpose] = useState<Purpose | null>(null);
     const [examType, setExamType] = useState<ExamType | null>(null);
-
-    const canProceed = () => {
-        if (step === 1) return studyArea && purpose;
-        return true;
-    };
-
-    const handleNext = () => {
-        if (step === 1 && purpose === 'exam' && !examType) {
-            return; // User precisa escolher tipo de prova
-        }
-        handleComplete();
-    };
+    const canProceed = studyArea && purpose && (purpose !== 'exam' || examType);
 
     const handleComplete = () => {
-        saveProfile({
-            studyArea: studyArea!,
-            purpose: purpose!,
-            examType: purpose === 'exam' ? examType || 'none' : undefined,
-            primarySourceType: 'text',
-            preferredSource: studyArea === 'health' ? 'pubmed' : 'auto',
-            hasCompletedOnboarding: true,
-        });
-        onComplete();
-        onCreateStudy();
+        if (!studyArea || !purpose || !canProceed) return;
+        try {
+            saveProfile({
+                studyArea, purpose, examType: purpose === 'exam' ? examType || 'none' : undefined,
+                primarySourceType: 'text', preferredSource: studyArea === 'health' ? 'pubmed' : 'auto',
+                hasCompletedOnboarding: true,
+            });
+            onOpenExample();
+        } catch (error) {
+            console.error('[onboarding.profile]', error);
+            setSaveFailed(true);
+        }
     };
+
+    if (!personalize) {
+        return (
+            <div className="fixed inset-0 z-[120] flex items-center justify-center overflow-y-auto bg-teal-950/70 p-3">
+                <section role="dialog" aria-modal="true" aria-labelledby="welcome-title" className="max-h-[95dvh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 text-stone-900 shadow-xl sm:p-8">
+                    <h2 id="welcome-title" className="font-serif text-2xl font-bold">Conheça seu primeiro roteiro</h2>
+                    <p className="mt-3">Abra um estudo pronto para ver a fonte, responder uma pergunta e agendar uma revisão.</p>
+                    <div className="my-5 rounded-xl bg-teal-50 p-4 text-teal-950">
+                        <p className="text-sm">{EXAMPLE_SOURCE_NAME}</p>
+                        <p className="mt-1 font-bold">{EXAMPLE_GUIDE.title}</p>
+                    </div>
+                    <button autoFocus type="button" onClick={onOpenExample}
+                        className="min-h-12 w-full rounded-xl bg-teal-800 px-4 font-bold text-white hover:bg-teal-900">Abrir estudo de exemplo</button>
+                    <div className="mt-2 flex flex-wrap justify-between gap-x-4 text-sm">
+                        <button type="button" onClick={() => setPersonalize(true)} className="min-h-11 font-medium text-teal-800 underline">Personalizar meu perfil</button>
+                        <button type="button" onClick={onComplete} className="min-h-11 font-medium text-stone-700">Criar meu próprio estudo</button>
+                    </div>
+                </section>
+            </div>
+        );
+    }
 
     const AreaCard = ({ area, label, selected }: { area: StudyArea; label: string; selected: boolean }) => (
         <button
@@ -115,14 +130,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete, on
                     </div>
                 </div>
 
+                {saveFailed && <ActionError message="Não foi possível salvar suas preferências. Tente novamente ou volte para abrir o exemplo." onRetry={handleComplete} />}
+                {!canProceed && <p id="profile-requirements" className="px-5 pb-2 text-sm text-stone-700">Escolha a área, o objetivo e, se for estudar para prova, o tipo de prova.</p>}
                 {/* Footer */}
-                <div className="bg-gray-50 px-5 py-3 flex justify-end items-center border-t flex-shrink-0">
+                <div className="bg-gray-50 px-5 py-3 flex flex-wrap gap-3 justify-between items-center border-t flex-shrink-0">
+                    <button type="button" onClick={() => setPersonalize(false)} className="min-h-11 font-semibold text-teal-800">Voltar</button>
                     <button
-                        onClick={handleNext}
-                        disabled={!canProceed()}
+                        onClick={handleComplete}
+                        disabled={!canProceed}
+                        aria-describedby={!canProceed ? "profile-requirements" : undefined}
                         className="flex items-center gap-2 px-8 py-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold rounded-xl transition-all shadow-lg hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                        🚀 Começar Agora
+                        Salvar perfil e abrir exemplo
                     </button>
                 </div>
             </div>
