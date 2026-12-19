@@ -243,93 +243,87 @@ export const getUsage = async (userId: string, month: string): Promise<UsageRow 
   }
 };
 
+const addUsageDeltas = (current: UsageRow, deltas: UsageDeltas): UsageRow => {
+  const updatedAt = Math.max(Date.now(), (parseIsoTime(current.updated_at) ?? 0) + 1);
+  const next = { ...current, updated_at: new Date(updatedAt).toISOString() };
+  for (const key of Object.keys(deltas) as (keyof UsageDeltas)[]) {
+    const delta = deltas[key];
+    if (typeof delta === 'number') next[key] = current[key] + delta;
+  }
+  return next;
+};
+
 export const incrementUsage = async (
   userId: string,
   month: string,
   plan: PlanName,
-  deltas: UsageDeltas
-) => {
+  deltas: UsageDeltas,
+  { requirePersisted = false } = {}
+): Promise<UsageRow> => {
   const supabase = getSupabaseAdmin();
-  console.log('[incrementUsage] supabase available:', !!supabase, 'userId:', userId, 'month:', month, 'deltas:', deltas);
-  const current = normalizeUsageRow(await ensureUsageRow(userId, month, plan));
-  const updatedAt = new Date().toISOString();
-
-  // IMPORTANT: Preserve the existing plan from database, don't overwrite with default
-  // Only use the passed plan as fallback if current.plan is not set
-  const effectivePlan = current.plan || plan;
-
-  const next: UsageRow = {
-    ...current,
-    ...deltas,
-    plan: effectivePlan,
-    updated_at: updatedAt
-  };
-
-  (Object.keys(deltas) as (keyof UsageDeltas)[]).forEach((key) => {
-    const delta = deltas[key];
-    if (typeof delta !== 'number') return;
-    const base = toNumber((current as any)[key]);
-    (next as any)[key] = base + delta;
-  });
-
+  const key = `${userId}:${month}`;
   if (!supabase) {
-    localStore.set(`${userId}:${month}`, next);
+    const current = localStore.get(key) || createEmptyUsage(userId, month, plan);
+    const next = addUsageDeltas(current, deltas);
+    localStore.set(key, next);
     return next;
   }
 
+  let current = await ensureUsageRow(userId, month, plan);
   try {
-    console.log('[incrementUsage] Attempting update for userId:', userId, 'month:', month, 'next values:', JSON.stringify(next));
-    const { data, error } = await supabase
-      .from('user_usage_monthly')
-      .update({
-        roadmaps_created: next.roadmaps_created,
-        web_searches_used: next.web_searches_used,
-        youtube_minutes_used: next.youtube_minutes_used,
-        chat_messages: next.chat_messages,
-        tokens_estimated: next.tokens_estimated,
-        tokens_used: next.tokens_used,
-        chat_tokens_estimated: next.chat_tokens_estimated,
-        chat_tokens_used: next.chat_tokens_used,
-        plan: next.plan,
-        updated_at: updatedAt
-      })
-      .eq('user_id', userId)
-      .eq('month', month)
-      .select()
-      .single();
-
-    if (error) {
-      console.error('[incrementUsage] Update error:', error.message, error.code);
-    } else {
-      console.log('[incrementUsage] Update success, data:', data ? 'returned' : 'null');
-    }
-
-    try {
-      const tokensUsed = toNumber(next.tokens_used);
-      const tokensEstimated = toNumber(next.tokens_estimated);
-      const chatTokensUsed = toNumber(next.chat_tokens_used);
-      const chatTokensEstimated = toNumber(next.chat_tokens_estimated);
-
-      await supabase
-        .from('user_usage')
+    // Re-read after a concurrent update instead of replacing another request's counters.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const next = addUsageDeltas(current, deltas);
+      const { data, error } = await supabase
+        .from('user_usage_monthly')
         .update({
           roadmaps_created: next.roadmaps_created,
+          web_searches_used: next.web_searches_used,
           youtube_minutes_used: next.youtube_minutes_used,
-          web_research_used: next.web_searches_used,
           chat_messages: next.chat_messages,
-          monthly_tokens_used: tokensUsed > 0 ? tokensUsed : tokensEstimated,
-          chat_tokens_used: chatTokensUsed > 0 ? chatTokensUsed : chatTokensEstimated,
+          tokens_estimated: next.tokens_estimated,
+          tokens_used: next.tokens_used,
+          chat_tokens_estimated: next.chat_tokens_estimated,
+          chat_tokens_used: next.chat_tokens_used,
           updated_at: next.updated_at
         })
         .eq('user_id', userId)
-        .eq('month', month);
-    } catch {
-      // ignore legacy table errors
-    }
+        .eq('month', month)
+        .eq('updated_at', current.updated_at)
+        .select();
+      if (error) throw error;
+      const [saved] = data ?? [];
+      if (!saved) {
+        current = await ensureUsageRow(userId, month, plan);
+        continue;
+      }
 
-    return (data as UsageRow) || next;
-  } catch {
-    localStore.set(`${userId}:${month}`, next);
+      try {
+        await supabase
+          .from('user_usage')
+          .update({
+            roadmaps_created: next.roadmaps_created,
+            youtube_minutes_used: next.youtube_minutes_used,
+            web_research_used: next.web_searches_used,
+            chat_messages: next.chat_messages,
+            monthly_tokens_used: next.tokens_used || next.tokens_estimated,
+            chat_tokens_used: next.chat_tokens_used || next.chat_tokens_estimated,
+            updated_at: next.updated_at
+          })
+          .eq('user_id', userId)
+          .eq('month', month)
+          .lt('updated_at', next.updated_at);
+      } catch {
+        // The legacy mirror is best effort. The monthly row has already been updated.
+      }
+      return normalizeUsageRow(saved as UsageRow);
+    }
+    throw new Error('Monthly usage update conflicted repeatedly');
+  } catch (error) {
+    if (requirePersisted) throw error;
+    console.error('[incrementUsage] Failed to persist monthly usage:', error);
+    const next = addUsageDeltas(current, deltas);
+    localStore.set(key, next);
     return next;
   }
 };

@@ -27,6 +27,18 @@ const getAuthHeaders = async (): Promise<Record<string, string>> => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
+const roadmapEndpoint = '/api/ai?action=roadmap';
+const roadmapSourceMessages: Record<string, string> = {
+  UNSUPPORTED_LINK_REQUIRES_TRANSCRIPT: 'O link exige login ou não tem transcrição acessível. Use outro link ou cole a transcrição.',
+  FETCH_FAILED: 'Não conseguimos ler a fonte pelo link. Confira o endereço ou cole o conteúdo como texto.',
+  VIDEO_TOO_LONG: 'O vídeo excede o limite do plano. Use um trecho menor.',
+  ROADMAP_TOO_LARGE: 'O material está extenso demais. Divida-o em partes menores.',
+  TOO_MANY_SOURCES: 'O estudo tem mais fontes do que o plano permite. Remova uma fonte e tente novamente.',
+  missing_sources: 'Adicione uma fonte ao estudo e tente novamente.',
+};
+
+const roadmapFailure = 'Não foi possível gerar o roteiro agora. O estudo e suas fontes continuam na biblioteca. Tente novamente em alguns minutos.';
+
 const postJson = async <T>(path: string, body: unknown, options?: { timeoutMs?: number }): Promise<T> => {
   const authHeaders = await getAuthHeaders();
   const controller = options?.timeoutMs ? new AbortController() : null;
@@ -48,9 +60,19 @@ const postJson = async <T>(path: string, body: unknown, options?: { timeoutMs?: 
     const payload = await response.json().catch(() => null);
 
     if (!response.ok) {
+      if (path === roadmapEndpoint && response.status !== 402) {
+        const code = typeof payload?.error === 'string' ? payload.error : '';
+        const sourceMessage = Object.prototype.hasOwnProperty.call(roadmapSourceMessages, code)
+          ? roadmapSourceMessages[code] : undefined;
+        const message = response.status === 401
+          ? 'Sua sessão expirou. Entre novamente para continuar.'
+          : response.status === 413 ? 'O arquivo é grande demais. Selecione menos páginas ou envie um trecho.'
+            : sourceMessage || roadmapFailure;
+        throw new PublicRequestError(message);
+      }
       if (response.status === 402 || response.status === 429) {
         throw new UsageLimitError(
-          payload?.reason || (response.status === 429 ? 'rate_limited' : 'monthly_limit'),
+          path === roadmapEndpoint ? 'monthly_limit' : payload?.reason || (response.status === 429 ? 'rate_limited' : 'monthly_limit'),
           'O limite de uso foi atingido. Confira o painel ou tente novamente em alguns instantes.',
           Array.isArray(payload?.actions) ? payload.actions : [],
           response.status
@@ -157,8 +179,14 @@ export const generateStudyGuide = async (
   if (trimmedContext) {
     body.moduleContext = trimmedContext;
   }
-  const response = await postJson<{ guide: StudyGuide }>('/api/ai?action=roadmap', body);
-  return response.guide;
+  try {
+    const response = await postJson<{ guide: StudyGuide }>(roadmapEndpoint, body);
+    if (!response.guide || !Array.isArray(response.guide.coreConcepts)) throw new PublicRequestError(roadmapFailure);
+    return response.guide;
+  } catch (error) {
+    if (isUsageLimitError(error) || error instanceof PublicRequestError) throw error;
+    throw new PublicRequestError(roadmapFailure, { cause: error });
+  }
 };
 
 export const generateTool = async (

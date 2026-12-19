@@ -3,6 +3,7 @@ import { GoogleGenAI, Schema, Type } from '@google/genai';
 import { PLAN_LIMITS, PlanName, TokenTaskType } from './planLimits.js';
 import { getSupabaseAdmin } from './supabase.js';
 import { buildGuideEditContext } from './guideEdit.js';
+import { buildProviderLimitPayload } from './providerLimits.js';
 
 // Keep deployed settings for supported models. Some environments still pin
 // the Gemini 2.5 IDs retired on Vertex in October 2026.
@@ -28,7 +29,8 @@ const MODEL_PRO = MODEL_MAP.pro;
 const MODEL_ROUTER = MODEL_MAP.router;
 const MODEL_EXPERIMENTAL = MODEL_MAP.experimental;
 const MODEL_PRO_FALLBACK = configuredModel(process.env.GEMINI_MODEL_PRO_FALLBACK, FALLBACK_FLASH_MODEL);
-const MODEL_DIAGRAM = process.env.GEMINI_MODEL_DIAGRAM || MODEL_FLASH;
+const MODEL_FLASH_FALLBACK = configuredModel(process.env.GEMINI_MODEL_FLASH_FALLBACK, FALLBACK_FLASH_MODEL);
+const MODEL_DIAGRAM = MODEL_MAP.diagram || MODEL_FLASH;
 const VERTEX_MAX_OUTPUT_TOKENS = 65_536;
 
 type TaskType =
@@ -44,6 +46,7 @@ type TaskType =
 type CallGeminiOptions = {
   planName: PlanName;
   taskType: TokenTaskType;
+  taskName?: string;
   prompt: string;
   model?: string;
   responseMimeType?: string;
@@ -66,11 +69,16 @@ const parseGoogleAuthOptionsFromEnv = () => {
 
   let parsed: any = null;
 
-  if (rawJson) {
-    parsed = JSON.parse(rawJson);
-  } else if (rawBase64) {
-    const decoded = Buffer.from(rawBase64, 'base64').toString('utf8');
-    parsed = JSON.parse(decoded);
+  try {
+    if (rawJson) {
+      parsed = JSON.parse(rawJson);
+    } else if (rawBase64) {
+      const decoded = Buffer.from(rawBase64, 'base64').toString('utf8');
+      parsed = JSON.parse(decoded);
+    }
+  } catch {
+    // JSON.parse errors may contain part of the configured credential.
+    throw new Error('Service account JSON is invalid');
   }
 
   if (!parsed) return undefined;
@@ -83,9 +91,7 @@ const parseGoogleAuthOptionsFromEnv = () => {
 };
 
 const DEFAULT_VERTEX_LOCATION = process.env.GOOGLE_CLOUD_LOCATION || process.env.VERTEX_LOCATION || 'us-central1';
-const DEFAULT_VERTEX_API_VERSION = process.env.GOOGLE_GENAI_API_VERSION || 'v1';
 const GEMINI_3_VERTEX_LOCATION = process.env.GEMINI_3_VERTEX_LOCATION || process.env.GEMINI_PREVIEW_VERTEX_LOCATION || 'global';
-const GEMINI_3_API_VERSION = process.env.GEMINI_3_API_VERSION || 'v1';
 const vertexClients = new Map<string, GoogleGenAI>();
 let googleAuthOptionsLoaded = false;
 let cachedGoogleAuthOptions: ReturnType<typeof parseGoogleAuthOptionsFromEnv>;
@@ -107,7 +113,6 @@ const getSpecificLocationOverride = (model: string) => {
     [MODEL_ROUTER, process.env.GEMINI_MODEL_ROUTER, process.env.GEMINI_MODEL_ROUTER_LOCATION],
     [MODEL_EXPERIMENTAL, process.env.GEMINI_MODEL_EXPERIMENTAL, process.env.GEMINI_MODEL_EXPERIMENTAL_LOCATION],
     [MODEL_DIAGRAM, process.env.GEMINI_MODEL_DIAGRAM, process.env.GEMINI_MODEL_DIAGRAM_LOCATION],
-    [MODEL_PRO_FALLBACK, process.env.GEMINI_MODEL_PRO_FALLBACK, process.env.GEMINI_MODEL_PRO_FALLBACK_LOCATION],
   ];
 
   return settings.find(([name, configured, location]) =>
@@ -118,13 +123,21 @@ const getVertexLocationForModel = (model: string) =>
   getSpecificLocationOverride(model) || (isGemini3Model(model) ? GEMINI_3_VERTEX_LOCATION : DEFAULT_VERTEX_LOCATION);
 
 const getApiVersionForModel = (model: string) => {
-  if (model.includes('-preview')) {
-    return process.env.GEMINI_3_API_VERSION || process.env.GEMINI_PREVIEW_API_VERSION || 'v1beta';
+  const settings = [
+    isGemini3Model(model) ? 'GEMINI_3_API_VERSION' : null,
+    model.includes('-preview') ? 'GEMINI_PREVIEW_API_VERSION' : null,
+    'GOOGLE_GENAI_API_VERSION',
+  ];
+  for (const name of settings) {
+    const version = name ? process.env[name]?.trim() : undefined;
+    if (!version) continue;
+    if (version === 'v1' || version === 'v1beta1') return version;
+    console.warn('[gemini] Ignoring unsupported Vertex API version', { setting: name, model });
   }
-  return isGemini3Model(model) ? GEMINI_3_API_VERSION : DEFAULT_VERTEX_API_VERSION;
+  return 'v1';
 };
 
-const getClient = (location: string = DEFAULT_VERTEX_LOCATION, apiVersion: string = DEFAULT_VERTEX_API_VERSION) => {
+const getClient = (location: string, apiVersion: string) => {
   if (!isVertexMode()) {
     throw new Error('Vertex mode obrigatório: defina GOOGLE_GENAI_USE_VERTEXAI=true');
   }
@@ -144,88 +157,71 @@ const getClient = (location: string = DEFAULT_VERTEX_LOCATION, apiVersion: strin
   const cached = vertexClients.get(cacheKey);
   if (cached) return cached;
 
+  const multiRegionUrl = location === 'us' || location === 'eu'
+    ? `https://aiplatform.${location}.rep.googleapis.com`
+    : undefined;
   const client = new GoogleGenAI({
     vertexai: true,
     project,
     location,
     apiVersion,
+    ...(multiRegionUrl ? { httpOptions: { baseUrl: multiRegionUrl } } : {}),
     ...(googleAuthOptions ? { googleAuthOptions } : {})
   });
   vertexClients.set(cacheKey, client);
   return client;
 };
 
-const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number) => {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const timeout = new Promise<T>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Gemini timeout')), timeoutMs);
-    });
-    return await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-};
+const asRecord = (value: unknown) => typeof value === 'object' && value !== null
+  ? value as Record<string, unknown> : undefined;
 
-const fetchWithRetry = async <T>(operation: () => Promise<T>, retries = 3, delay = 2000): Promise<T> => {
-  try {
-    return await operation();
-  } catch (error: any) {
-    if ((error?.status === 429 || error?.message?.includes('429') || error?.status === 503) && retries > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      return fetchWithRetry(operation, retries - 1, delay * 2);
+const serializeVertexLog = (fields: Record<string, unknown>) => JSON.stringify(fields, (key, value) => {
+  if (/^(authorization|api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)$/i.test(key)) {
+    return '[redacted]';
+  }
+  if (typeof value !== 'string') return value;
+  return value.replace(/Bearer\s+[\w.+/=-]+|AIza[\w-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gi, '[redacted]');
+});
+
+const readVertexFailure = (error: unknown) => {
+  const fields = asRecord(error);
+  const sdkMessage = typeof fields?.message === 'string' ? fields.message : String(error ?? '');
+  let provider = asRecord(fields?.error);
+  // @google/genai wraps the Google error envelope in ApiError.message.
+  if (!provider && sdkMessage.trimStart().startsWith('{')) {
+    try {
+      provider = asRecord(asRecord(JSON.parse(sdkMessage))?.error);
+    } catch {
+      // Log the original SDK message when Google did not return a valid envelope.
     }
-    throw error;
   }
+  const httpStatus = typeof fields?.status === 'number' ? fields.status : undefined;
+  const code = provider?.code ?? httpStatus ?? fields?.code;
+  const status = provider?.status ?? fields?.statusText ?? fields?.name;
+  const providerMessage = typeof provider?.message === 'string' ? provider.message.trim() : '';
+  const message = providerMessage || (provider ? 'Vertex returned an empty error message' : sdkMessage);
+  const details = provider?.details ?? fields?.details;
+  const diagnostic = JSON.stringify([status, providerMessage, details, provider ? undefined : sdkMessage]);
+  const failureMessage = provider ? providerMessage : sdkMessage;
+  const missingModel = (httpStatus ?? code) === 404
+    && !/billing|permission.denied|safety|prohibited.content|blocked|file[_\s-]?(uri|data|not.found)|gs:\/\//i.test(diagnostic)
+    && (!failureMessage || /^not[ _]found\.?$/i.test(failureMessage)
+      || /publisher model|unsupported location|model.*not.found|not supported in location/i.test(failureMessage));
+  return {
+    httpStatus: httpStatus ?? null, code: code ?? null, status: status ?? 'UNKNOWN',
+    message, details: details ?? null, missingModel,
+  };
 };
 
-const isQuotaLikeError = (error: any) => {
-  const text = [error?.message, error?.statusText, error?.error?.message]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-
-  return (
-    error?.status === 429 ||
-    error?.status === 503 ||
-    text.includes('resource_exhausted') ||
-    text.includes('quota') ||
-    text.includes('credits') ||
-    text.includes('credit') ||
-    text.includes('429')
-  );
-};
-
-const isModelAvailabilityError = (error: any) => {
-  const text = [error?.message, error?.statusText, error?.error?.message]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-
-  const hasSpecificModelSignal =
-    text.includes('publisher model') ||
-    text.includes('was not found') ||
-    text.includes('does not have access') ||
-    text.includes('not supported in location') ||
-    text.includes('unsupported location');
-
-  return (
-    hasSpecificModelSignal ||
-    ((error?.status === 403 || error?.status === 404) && text.includes('model')) ||
-    (text.includes('permission_denied') && text.includes('model'))
-  );
-};
-
-const getModelFallback = (model: string, planName: PlanName, error: unknown) => {
-  if (isQuotaLikeError(error) && model === MODEL_PRO && MODEL_FLASH !== model) return MODEL_FLASH;
-  if (!isModelAvailabilityError(error)) return null;
-
-  // Keep the free plan on Flash-Lite for recovery as well.
-  const alternatives = planName === 'free'
-    ? [FALLBACK_FLASH_MODEL, DEFAULT_FLASH_MODEL]
-    : [MODEL_PRO_FALLBACK, MODEL_FLASH, FALLBACK_FLASH_MODEL];
-  return alternatives.find(alternative => alternative !== model) ?? null;
-};
+export class GeminiRequestError extends Error {
+  constructor(
+    readonly kind: 'timeout' | 'provider_limit' | 'unavailable',
+    readonly modelUnavailable = false,
+  ) {
+    super('Não foi possível concluir esta ação agora. Tente novamente em alguns minutos.');
+    this.name = 'GeminiRequestError';
+  }
+}
 
 const selectModel = (
   taskType: TaskType,
@@ -572,43 +568,61 @@ export const callGemini = async (options: CallGeminiOptions) => {
     model = MODEL_FLASH;
   }
 
-  const makeRequest = (requestModel: string) => ({
-    model: requestModel,
-    contents,
-    config
-  });
+  const signal = AbortSignal.timeout(options.timeoutMs ?? 60_000);
 
-  const runRequest = async (requestModel: string) => {
-    const location = getVertexLocationForModel(requestModel);
+  const getTarget = (requestModel: string, attempt: 'primary' | 'fallback') => {
+    const fallbackLocation = options.planName === 'free'
+      ? process.env.GEMINI_MODEL_FLASH_FALLBACK_LOCATION
+      : process.env.GEMINI_MODEL_PRO_FALLBACK_LOCATION;
+    const location = attempt === 'primary'
+      ? getVertexLocationForModel(requestModel)
+      : fallbackLocation?.trim() || (isGemini3Model(requestModel) ? 'global' : DEFAULT_VERTEX_LOCATION);
     const apiVersion = getApiVersionForModel(requestModel);
-    const ai = getClient(location, apiVersion);
+    return { task: options.taskName ?? options.taskType, model: requestModel, location, apiVersion, attempt };
+  };
 
+  const runRequest = async (context: ReturnType<typeof getTarget>) => {
+    const { model: requestModel, location, apiVersion } = context;
     // Debug: log which model/location is used per task without leaking prompts/user data.
     if (process.env.DEBUG_MODEL_LOGS === '1') {
       console.log(`[gemini] plan=${options.planName} task=${String(options.taskType)} model=${requestModel} location=${location} apiVersion=${apiVersion}`);
     }
 
-    return fetchWithRetry(() =>
-      withTimeout(ai.models.generateContent(makeRequest(requestModel)), options.timeoutMs ?? 60_000)
-    );
+    try {
+      signal.throwIfAborted();
+      const ai = getClient(location, apiVersion);
+      return await ai.models.generateContent({ model: requestModel, contents, config: { ...config, abortSignal: signal } });
+    } catch (error) {
+      const { missingModel, ...failure } = readVertexFailure(error);
+      console.error('[gemini] Request failed', serializeVertexLog({ ...context, ...failure }));
+      const kind = signal.aborted ? 'timeout' : buildProviderLimitPayload(error) ? 'provider_limit' : 'unavailable';
+      throw new GeminiRequestError(kind, missingModel);
+    }
   };
 
-  let response: any;
+  let target = getTarget(model, 'primary');
+  let response: Awaited<ReturnType<typeof runRequest>>;
 
   try {
-    response = await runRequest(model);
-  } catch (error: any) {
-    const fallbackModel = getModelFallback(model, options.planName, error);
-    if (!fallbackModel) throw error;
-
-    if (process.env.DEBUG_MODEL_LOGS === '1') {
-      console.warn(`[gemini] fallback task=${String(options.taskType)} from=${model} to=${fallbackModel}`);
+    response = await runRequest(target);
+  } catch (error) {
+    const fallbackModel = options.planName === 'free' ? MODEL_FLASH_FALLBACK : MODEL_PRO_FALLBACK;
+    if (!(error instanceof GeminiRequestError) || error.kind !== 'unavailable' || !error.modelUnavailable || fallbackModel === model) {
+      throw error;
     }
-
-    response = await runRequest(fallbackModel);
+    target = getTarget(fallbackModel, 'fallback');
+    response = await runRequest(target);
   }
 
   const text = getTextFromResponse(response);
+  if (!text.trim()) {
+    const finishReasons = response.candidates?.map(candidate => candidate.finishReason);
+    console.error('[gemini] Empty response', serializeVertexLog({
+      ...target, httpStatus: 200, code: null, status: response.promptFeedback?.blockReason || finishReasons?.[0] || 'EMPTY_RESPONSE',
+      message: 'Vertex returned no text', details: { promptFeedback: response.promptFeedback, finishReasons },
+    }));
+    throw new GeminiRequestError('unavailable');
+  }
   return { text, response, usageTokens: getUsageTokens(response) };
 };
 
@@ -1431,6 +1445,7 @@ export const proposeGuideEdit = async (
   const { text, usageTokens, response } = await callGemini({
     planName,
     taskType: 'roadmap',
+    taskName: 'guide-edit',
     prompt,
     model: MODEL_FLASH,
     systemInstruction,
@@ -1526,6 +1541,7 @@ export const generateTool = async (
   const { text, usageTokens, response } = await callGemini({
     planName,
     taskType: 'chat',
+    taskName: toolType,
     prompt,
     model: selectedModel,
     responseMimeType: 'text/plain'
@@ -1723,6 +1739,7 @@ export const generateDiagram = async (planName: PlanName, desc: string) => {
   const { text, usageTokens, response } = await callGemini({
     planName,
     taskType: 'chat',
+    taskName: 'diagram',
     prompt,
     model: selectedModel,
     responseMimeType: 'text/plain',
@@ -1820,6 +1837,7 @@ IMPORTANTE:
   const { text, usageTokens, response } = await callGemini({
     planName,
     taskType: 'chat',
+    taskName: 'diagram-svg',
     prompt,
     model: selectedModel,
     responseMimeType: 'text/plain',
@@ -1877,6 +1895,7 @@ export const evaluateOpenAnswer = async (
   const { text, usageTokens, response } = await callGemini({
     planName,
     taskType: 'chat',
+    taskName: 'evaluate',
     prompt,
     responseMimeType: 'application/json'
   });
@@ -1903,6 +1922,7 @@ export const transcribeMedia = async (
   const { text, response, usageTokens } = await callGemini({
     planName,
     taskType: 'chat',
+    taskName: 'transcription',
     prompt,
     model: selectedModel,
     parts: [

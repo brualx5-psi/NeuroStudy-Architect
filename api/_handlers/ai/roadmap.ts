@@ -3,7 +3,7 @@ import { getAuthContext } from '../../_lib/auth.js';
 import { buildLimitResponse } from '../../_lib/limitResponses.js';
 import { getClientIp, readJson, sendJson } from '../../_lib/http.js';
 import { rateLimit } from '../../_lib/rateLimit.js';
-import { generateStudyGuide } from '../../_lib/gemini.js';
+import { GeminiRequestError, generateStudyGuide } from '../../_lib/gemini.js';
 import { ensureUsageRow, getCurrentMonth, getUserAccess, incrementUsage, toUsageSnapshot } from '../../_lib/usageStore.js';
 import { prepareSourcesForRoadmap, SourceErrorCode } from '../../_lib/sourceResolver.js';
 
@@ -65,6 +65,8 @@ export default async function handler(req: any, res: any) {
     moduleContext?: string;
   }>(req);
 
+  if (!Array.isArray(body?.sources) || !body.sources.length) return sendJson(res, 400, { error: 'missing_sources' });
+
   const { planName, isAdmin } = await getUserAccess(auth.userId);
   const month = getCurrentMonth();
   const usageRow = await ensureUsageRow(auth.userId, month, planName);
@@ -88,9 +90,10 @@ export default async function handler(req: any, res: any) {
     const errorCode = prepareResult.error || 'MONTHLY_LIMIT';
     const errorResponse = ERROR_RESPONSES[errorCode] || ERROR_RESPONSES.MONTHLY_LIMIT;
 
+    if (prepareResult.errorMessage) console.warn('[roadmap] source resolution failed', errorCode, prepareResult.errorMessage);
     return sendJson(res, errorResponse.status, {
       error: errorCode,
-      message: prepareResult.errorMessage || errorResponse.message,
+      message: errorResponse.message,
       suggestion: errorResponse.suggestion,
       actionSuggestion: prepareResult.actionSuggestion
     });
@@ -125,13 +128,19 @@ export default async function handler(req: any, res: any) {
       moduleContext
     );
 
-    // Incrementar uso APÓS sucesso
+    if (!guide || typeof guide.subject !== 'string' || typeof guide.overview !== 'string' ||
+        !Array.isArray(guide.coreConcepts) || !Array.isArray(body.isBook ? guide.bookChapters : guide.checkpoints)) {
+      console.error('[roadmap] Invalid guide returned by the generation service');
+      return sendJson(res, 502, { error: 'generation_unavailable' });
+    }
+
+    // Only a complete guide counts toward the plan.
     await incrementUsage(auth.userId, month, planName, {
       roadmaps_created: 1,
       tokens_estimated: prepareResult.estimatedTokens || 0,
       tokens_used: usageTokens || 0,
       youtube_minutes_used: prepareResult.totalDurationMinutes || 0
-    });
+    }, { requirePersisted: true });
 
     return sendJson(res, 200, {
       guide,
@@ -141,11 +150,14 @@ export default async function handler(req: any, res: any) {
         totalDurationMinutes: prepareResult.totalDurationMinutes || 0
       }
     });
-  } catch (error: any) {
-    console.error('[roadmap] Gemini error:', error?.message);
+  } catch (error) {
+    // The Vertex adapter already logged the provider failure with request metadata.
+    if (!(error instanceof GeminiRequestError)) console.error('[roadmap] Generation failed:', error);
     const providerLimit = buildProviderLimitPayload(error);
-    if (providerLimit) return sendJson(res, providerLimit.status, providerLimit.body);
-    if (error?.message === 'Gemini timeout') return sendJson(res, 504, { error: 'generation_timeout' });
+    if (providerLimit) return sendJson(res, 503, { error: 'generation_unavailable' });
+    if (error instanceof GeminiRequestError && error.kind === 'timeout') {
+      return sendJson(res, 504, { error: 'generation_timeout' });
+    }
     return sendJson(res, 502, { error: 'gemini_error' });
   }
 }

@@ -1,6 +1,7 @@
 import { buildLimitResponse } from './limitResponses.js';
 
 const isProviderLimitError = (error: any) => {
+  if (error?.kind === 'provider_limit') return true;
   const text = [
     error?.message,
     error?.statusText,

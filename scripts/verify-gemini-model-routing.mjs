@@ -35,8 +35,9 @@ function loadWithEnv(env, unavailable = []) {
   calls.length = 0;
   loadGemini(module, {
     env: { GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_CLOUD_PROJECT: 'neurostudy-routing-test', ...env },
-  }, async ({ location, apiVersion }, request) => {
+  }, async ({ location, apiVersion, httpOptions }, request) => {
     calls.push({ model: request.model, location, apiVersion });
+    if (location === 'us') assert.equal(httpOptions.baseUrl, 'https://aiplatform.us.rep.googleapis.com');
     assert.equal(request.config.responseMimeType, 'application/json');
     assert(request.config.responseSchema);
     if (unavailable.includes(request.model)) {
@@ -79,5 +80,23 @@ assert.deepEqual(calls.map(({ model }) => model), ['gemini-3.5-flash-lite', 'gem
 const supported = loadWithEnv({ GEMINI_MODEL_PRO: 'models/gemini-3.8-flash', GEMINI_MODEL_PRO_LOCATION: 'us' });
 await supported.generateStudyGuide('pro', source, 'HARD', false);
 assert.deepEqual(calls, [{ model: 'gemini-3.8-flash', location: 'us', apiVersion: 'v1' }]);
+
+const invalidVersion = loadWithEnv({
+  GEMINI_3_API_VERSION: 'v1beta',
+  GEMINI_PREVIEW_API_VERSION: 'v1beta',
+  GOOGLE_GENAI_API_VERSION: 'v1beta',
+  GEMINI_MODEL_PRO: 'gemini-3.1-pro-preview',
+  GEMINI_3_VERTEX_LOCATION: 'invalid-region',
+  GEMINI_MODEL_PRO_FALLBACK: 'gemini-3.5-flash',
+}, ['gemini-3.1-pro-preview']);
+await invalidVersion.generateStudyGuide('pro', source, 'NORMAL', false);
+assert.deepEqual(calls, [
+  { model: 'gemini-3.1-pro-preview', location: 'invalid-region', apiVersion: 'v1' },
+  { model: 'gemini-3.5-flash', location: 'global', apiVersion: 'v1' },
+]);
+
+const betaVersion = loadWithEnv({ GEMINI_3_API_VERSION: 'v1beta1' });
+await betaVersion.generateStudyGuide('pro', source, 'NORMAL', false);
+assert.deepEqual(calls, [{ model: 'gemini-3.5-flash', location: 'global', apiVersion: 'v1beta1' }]);
 
 console.log('OK: geração com modelos atuais, substituição de IDs aposentados e fallback por plano.');
