@@ -1,4 +1,5 @@
-import { budgetForWords, buildEvidenceVerifier, formatBudget, itemKey, sourceWordCount, uniqueBy, type Evidence } from './studyPedagogy.js';
+import { budgetForWords, sourceWordCount } from '../../shared/studyBudget.js';
+import { buildEvidenceVerifier, formatBudget, itemKey, uniqueBy, type Evidence } from './studyPedagogy.js';
 
 import { GoogleGenAI, Schema, Type } from '@google/genai';
 import { PLAN_LIMITS, PlanName, TokenTaskType } from './planLimits.js';
@@ -1358,7 +1359,9 @@ export const generateFlashcards = async (planName: PlanName, guide: any) => {
 
   REGRAS DE QUALIDADE:
   - Um cartao = UMA ideia/fato (atomico). PROIBIDO lista longa ou varios conceitos no mesmo cartao.
-  - Frente (front): curta (max 90 chars), especifica e sem ambiguidade. Use "gatilho" + contexto minimo.
+  - Frente (front): escreva uma pergunta direta e natural em português ou uma frase com lacuna que faça sentido sozinha. Nomeie o conceito ou descreva a situação concreta. Use até 90 caracteres.
+  - Nunca mencione o material em si na frente. Evite "do roteiro", "da fonte", "segundo o texto" e rótulos internos como "aplicação global". Pergunte pela ação, relação ou situação específica.
+  - Exemplo de formulação (copie apenas o estilo): use "Quando vale a pena revisar de memória?" em vez de "Qual é a principal aplicação global do roteiro?".
   - Verso (back): conciso (max 180 chars), direto e memorizavel.
 
   VARIE OS TIPOS DE RECALL:

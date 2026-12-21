@@ -1,25 +1,9 @@
+import type { SourceBudget, StudyFormat } from '../../shared/studyBudget.js';
+
 export type Evidence = { source: string; quote: string; locator?: string };
 type GroundingSource = { key: string; name: string; type: string; text: string };
-type Format = 'quiz' | 'flashcards' | 'slides';
-export type SourceBudget = Record<Format, number> & { concepts: number; support: number; checkpoints: number };
 
 const compact = (value: string) => value.normalize('NFC').replace(/\s+/g, ' ').trim();
-
-export function sourceWordCount(texts: string[]) {
-  const distinct = new Set(texts.map(compact).filter(Boolean));
-  return [...distinct].reduce((total, text) => total + (text.match(/[\p{L}\p{N}]+/gu)?.length ?? 0), 0);
-}
-
-export function budgetForWords(count: number): SourceBudget {
-  if (count < 15) return { concepts: 1, support: 0, checkpoints: 0, quiz: 0, flashcards: 1, slides: 0 };
-  if (count < 180) return { concepts: 2, support: 0, checkpoints: 1, quiz: 2, flashcards: 2, slides: 3 };
-  const additional = (every: number) => Math.floor((count - 180) / every);
-  return {
-    concepts: Math.min(12, 3 + additional(320)), support: Math.min(5, additional(480)),
-    checkpoints: Math.min(18, 2 + additional(260)), quiz: Math.min(12, 3 + additional(230)),
-    flashcards: Math.min(14, 3 + additional(200)), slides: Math.min(12, 4 + additional(270)),
-  };
-}
 
 function passages(source: GroundingSource) {
   const marker = source.type === 'PDF'
@@ -103,7 +87,7 @@ export function uniqueBy<T>(items: T[], value: (item: T) => unknown) {
   });
 }
 
-export function formatBudget(guide: { sourceBudget?: Partial<SourceBudget> }, format: Format, limit: number) {
+export function formatBudget(guide: { sourceBudget?: Partial<SourceBudget> }, format: StudyFormat, limit: number) {
   const requested = guide.sourceBudget?.[format];
   return typeof requested === 'number' && Number.isSafeInteger(requested)
     ? Math.min(limit, Math.max(0, requested))

@@ -7,6 +7,7 @@ import { generateStudyGuide, generateSlides, generateQuiz, generateFlashcards, u
 import { createStudySession, downloadStudyBackup, isCloudMode } from './services/storage';
 import { importAsCopies, type StudyPersistence, type StudySnapshot } from './services/studyPersistence';
 import { visibleLibrary, validDestination, splitStudy, studyTitle, studyModeLabel, hasStudyName, withGeneratedGuide, withoutFolder } from './services/studyLibrary';
+import { legacyQuizRecommendation } from './services/quizDefaults';
 import { StudyBackups } from './components/StudyBackups';
 import { hasCompletedOnboarding, loadProfile } from './services/userProfileService';
 import { ResultsView } from './components/ResultsView';
@@ -1671,6 +1672,10 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                         )}
                                     </div>
 
+                                    {activeTab === 'map' && activeStudy.guide && (
+                                        <MindMapView guide={activeStudy.guide} onUpdateGuide={(g) => updateStudyGuide(activeStudy.id, g)} onUsageLimit={openUsageLimitModal} />
+                                    )}
+
                                     {mission && (mission.total > 0 || !!activeStudy.slides?.length) && (
                                         <section aria-label="Progresso da Missão" className="rounded-xl border border-indigo-200 bg-white p-3 text-sm text-indigo-950">
                                             <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
@@ -1684,7 +1689,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             {!!activeStudy.slides?.length && <p className="mt-1">Slides prontos para consulta</p>}
                                         </section>
                                     )}
-                                    <div className="animate-in fade-in slide-in-from-bottom-4 duration-300">
+                                    {activeTab !== 'map' && <div className="animate-in fade-in slide-in-from-bottom-4 duration-300">
                                         {!activeStudy.guide && <p className="mb-4 text-sm text-stone-700 dark:text-stone-300">Gere o roteiro na aba Fontes para liberar as atividades.</p>}
                                     {activeTab === 'sources' && (
                                             <div className="space-y-6">
@@ -1838,6 +1843,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
                                         {activeTab === 'slides' && !processingState.isLoading && (<div className="space-y-6">{activeStudy.slides?.length ? (<SlidesView key={activeStudy.id} slides={activeStudy.slides} onRegenerate={handleGenerateSlides} onUpdateSlides={(newSlides) => setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, slides: newSlides } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Monitor className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Slides de Aula</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Transforme o roteiro em uma apresentação estruturada.</p><button onClick={handleGenerateSlides} className="bg-indigo-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-indigo-700 transition-colors">Gerar Slides com IA</button></div>)}</div>)}
                                         {activeTab === 'quiz' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.quiz || activeStudy.guide) ? (<QuizView key={activeStudy.id} questions={activeStudy.quiz || []} maxQuestions={activeStudy.guide?.sourceBudget?.quiz}
+                                            suggestedQuestions={activeStudy.guide?.sourceBudget?.quiz === undefined && !activeStudy.quiz?.length ? legacyQuizRecommendation(activeStudy.sources) : undefined}
                                             practice={activeStudy.quizPractice} onPracticeChange={update => {
                                                const ids = activeStudy.quiz?.map(q => q.id).join('|');
                                                setStudies(prev => prev.map(study => study.id === activeStudy.id && study.quiz?.map(q => q.id).join('|') === ids
@@ -1845,14 +1851,10 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             }} onGenerate={handleGenerateQuiz} onClear={handleClearQuiz} onUsageLimit={openUsageLimitModal} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><CheckCircle className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Quiz de Recuperação Ativa</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Teste seu conhecimento para fortalecer as conexões neurais.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
                                         {activeTab === 'flashcards' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.flashcards || activeStudy.guide) ? (<FlashcardsView key={activeStudy.id} cards={activeStudy.flashcards || []} onGenerate={handleGenerateFlashcards} onUpdateCards={updatedCards => setStudiesAndPersist(studiesRef.current.map(s => s.id === activeStudy.id ? { ...s, flashcards: updatedCards, updatedAt: Date.now() } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Layers className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Flashcards</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Pratique a recuperação ativa com cartões.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
 
-                                        {/* NOVAS VIEWS MAP E CONNECTIONS */}
-                                        {activeTab === 'map' && !processingState.isLoading && activeStudy.guide && (
-                                            <MindMapView guide={activeStudy.guide} onUpdateGuide={(g) => updateStudyGuide(activeStudy.id, g)} onUsageLimit={openUsageLimitModal} />
-                                        )}
                                         {activeTab === 'connections' && !processingState.isLoading && activeStudy.guide && (
                                             <ConnectionsView guide={activeStudy.guide} onUpdateGuide={(g) => updateStudyGuide(activeStudy.id, g)} onUsageLimit={openUsageLimitModal} />
                                         )}
-                                    </div>
+                                    </div>}
                                 </div>
                             ))
                     ) : (

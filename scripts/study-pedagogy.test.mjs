@@ -5,7 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const { outputFiles } = await build({
-  entryPoints: ['api/_lib/gemini.ts', 'api/_lib/studyPedagogy.ts', 'client/src/services/missionProgress.ts', 'client/src/services/reviewSchedule.ts'],
+  entryPoints: ['api/_lib/gemini.ts', 'api/_lib/studyPedagogy.ts', 'shared/studyBudget.ts', 'client/src/services/missionProgress.ts', 'client/src/services/reviewSchedule.ts', 'client/src/services/quizDefaults.ts'],
   bundle: true, write: false, format: 'cjs', platform: 'node', outdir: 'test',
   plugins: [{
     name: 'pedagogy-provider-fixture',
@@ -74,13 +74,17 @@ test('nota curta limita roteiro, remove citações inventadas e mantém a refer�
     const prompt = request.contents.parts[0].text;
     if (request.config.responseSchema) return simulatedGuide(sentences);
     if (prompt.includes('CRIE UM QUIZ')) return rawQuiz;
-    if (prompt.includes('QUANTIDADE:')) return [
-      { front: 'Explique a decisão 1?', back: 'Duplicado do quiz.' },
-      { front: 'Antes de conferir, tente ___.', back: 'recuperar a resposta de memória', kind: 'cloze' },
-      { front: 'Antes de conferir, tente ___!', back: 'recuperar a resposta de memória' },
-      { front: 'Ao notar uma lacuna, o que fazer?', back: 'Compare com o material e corrija', kind: 'application' },
-      { front: 'Mais um item', back: 'Insuficiente' }
-    ];
+    if (prompt.includes('QUANTIDADE:')) {
+      assert.match(prompt, /pergunta direta e natural/);
+      assert.match(prompt, /Nunca mencione o material em si na frente.*"do roteiro".*"da fonte".*"aplicação global"/);
+      return [
+        { front: 'Explique a decisão 1?', back: 'Duplicado do quiz.' },
+        { front: 'Antes de conferir, tente ___.', back: 'recuperar a resposta de memória', kind: 'cloze' },
+        { front: 'Antes de conferir, tente ___!', back: 'recuperar a resposta de memória' },
+        { front: 'Ao notar uma lacuna, o que fazer?', back: 'Compare com o material e corrija', kind: 'application' },
+        { front: 'Mais um item', back: 'Insuficiente' },
+      ];
+    }
     if (prompt.includes('designer instrucional')) return Array.from({ length: 8 }, (_, index) => ({
       title: 'Passo ' + index, bullets: ['Tente lembrar.'], speakerNotes: 'Faça uma tentativa.',
       sequence: ['Tentar', 'Conferir']
@@ -130,7 +134,8 @@ test('PDF de duas páginas mantém o marcador da página realmente extraída', a
 });
 
 test('verifica um trecho substancial contínuo sem aceitar uma citação inventada', () => {
-  const { buildEvidenceVerifier, budgetForWords } = load('studyPedagogy');
+  const { buildEvidenceVerifier } = load('studyPedagogy');
+  const { budgetForWords } = load('studyBudget');
   const quote = 'A prática de recuperação exige tentar lembrar antes de consultar o material original.';
   const verify = buildEvidenceVerifier([{ key: 'PRIMARY', name: 'Aula', type: 'VIDEO', text: '[02:10] ' + quote }]);
   assert.deepEqual(verify(anchor(quote.toUpperCase().replace('.', '') + ' outra formatação')), {source: 'Aula', quote, locator: '02:10'});
@@ -139,6 +144,17 @@ test('verifica um trecho substancial contínuo sem aceitar uma citação inventa
   assert.equal(medium.concepts, 4);
   assert.equal(medium.checkpoints, 4);
   assert(budgetForWords(1800).concepts > medium.concepts);
+});
+
+test('quiz antigo sugere a mesma quantidade proporcional com texto disponível', () => {
+  const { legacyQuizRecommendation } = load('quizDefaults');
+  const { budgetForWords, sourceWordCount } = load('studyBudget');
+  const extracted = { type: 'PDF', content: 'JVBERi0=', textContent: note.content };
+  const link = { type: 'URL', content: 'https://example.org/artigo', textContent: 'https://example.org/artigo' };
+  const binary = { type: 'PDF', content: 'JVBERi0=' };
+  assert.equal(legacyQuizRecommendation([note]), 2);
+  assert.equal(legacyQuizRecommendation([extracted, link, binary]), budgetForWords(sourceWordCount([note.content])).quiz);
+  assert.equal(legacyQuizRecommendation([link, binary]), undefined);
 });
 
 test('falha de formato inválido é distinta de uma resposta vazia válida', async () => {

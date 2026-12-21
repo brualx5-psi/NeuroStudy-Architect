@@ -10,12 +10,13 @@ interface QuizViewProps {
   onGenerate: (config: { quantity: number, difficulty: 'easy' | 'medium' | 'hard' | 'mixed', distribution?: { mc: number, open: number } }) => void;
   onClear: () => void;
   maxQuestions?: number;
+  suggestedQuestions?: number;
   practice?: QuizPractice;
   onPracticeChange: (update: (previous: QuizPractice) => QuizPractice) => void;
   onUsageLimit?: (reason: LimitReason) => void;
 }
 
-export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onClear, onUsageLimit, practice, onPracticeChange, maxQuestions }) => {
+export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onClear, onUsageLimit, practice, onPracticeChange, maxQuestions, suggestedQuestions }) => {
   const usePracticeField = <K extends keyof QuizPractice>(key: K) => {
     const value = (practice?.[key] ?? {}) as NonNullable<QuizPractice[K]>;
     const update = (next: React.SetStateAction<NonNullable<QuizPractice[K]>>) => {
@@ -36,10 +37,11 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
 
   // Estados de Configuração
   const questionLimit = Math.max(1, maxQuestions ?? 12);
-  const [quantity, setQuantity] = useState(() => Math.min(questionLimit, 6));
+  const initialQuantity = Math.min(questionLimit, suggestedQuestions ?? 6, 6);
+  const [quantity, setQuantity] = useState(initialQuantity);
   const [distMode, setDistMode] = useState<'auto' | 'custom'>('auto');
-  const [mcCount, setMcCount] = useState(3);
-  const [openCount, setOpenCount] = useState(3);
+  const [mcCount, setMcCount] = useState(Math.ceil(initialQuantity / 2));
+  const [openCount, setOpenCount] = useState(Math.floor(initialQuantity / 2));
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard' | 'mixed'>('mixed');
 
   const [listeningId, setListeningId] = useState<string | null>(null);
@@ -226,9 +228,9 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
         <div className="space-y-6 text-left">
           <div>
             <label className="block text-sm font-bold text-gray-700 mb-2">Quantidade de Questões</label>
-            <div className="flex gap-3 mb-3">
-              {[...new Set([3, 6, 9, 12].map(n => Math.min(n, questionLimit)))].map(n => (
-                <button key={n} onClick={() => setQuantity(n)} className={`flex-1 py-3 px-3 rounded-lg border font-medium transition-all ${quantity === n ? 'bg-indigo-50 text-indigo-700 border-indigo-500 ring-1 ring-indigo-500' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+            <div className="mb-3 flex flex-wrap gap-3">
+              {[...new Set([initialQuantity, 3, 6, 9, 12].map(n => Math.min(n, questionLimit)))].sort((a, b) => a - b).map(n => (
+                <button key={n} type="button" aria-pressed={quantity === n} onClick={() => setQuantity(n)} className={`flex-1 py-3 px-3 rounded-lg border font-medium transition-all ${quantity === n ? 'bg-indigo-50 text-indigo-700 border-indigo-500 ring-1 ring-indigo-500' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
                   {n}
                 </button>
               ))}
