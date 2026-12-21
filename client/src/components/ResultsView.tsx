@@ -21,7 +21,7 @@ interface ResultsViewProps {
     onGenerateQuiz: () => void;
     hasQuiz?: boolean;
     hasFlashcards?: boolean;
-    onCheckpointChange: (id: string, patch: Partial<Checkpoint>, schedule?: boolean) => void;
+    onCheckpointChange: (id: string, patch: Partial<Checkpoint>) => void;
     onGoToFlashcards: () => void;
     onUpdateGuide: (updatedGuide: StudyGuide) => void;
     isParetoOnly?: boolean;
@@ -219,17 +219,17 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 onRetry={insightRetry} onDismiss={() => setInsightRetry(null)} />} {/* Ajusta espaço para a barra fixa */}
 
             {/* HEADER - OBJETIVO DA AULA (Contexto do Livro ou Material) */}
-            <div className="bg-white rounded-2xl p-8 shadow-sm border border-gray-200 relative overflow-hidden">
+            <div className="relative overflow-hidden rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-8">
                 <div className="absolute top-0 right-0 w-64 h-64 bg-gradient-to-br from-indigo-50 to-purple-50 rounded-full blur-3xl -z-10 opacity-50"></div>
 
-                <div className="flex justify-between items-start mb-6">
-                    <div>
-                        <span className={`inline - block px - 3 py - 1 rounded - full text - xs font - bold uppercase tracking - wider mb - 2 ${isBook ? 'bg-orange-100 text-orange-700' : isParetoOnly ? 'bg-red-100 text-red-700' : 'bg-indigo-100 text-indigo-700'} `}>
+                <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="min-w-0">
+                        <span className={`inline-block px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider mb-2 ${isBook ? 'bg-orange-100 text-orange-700' : isParetoOnly ? 'bg-red-100 text-red-700' : 'bg-indigo-100 text-indigo-700'} `}>
                             {isBook ? 'Resumo de Livro (NeuroStudy)' : isParetoOnly ? 'Modo Pareto 80/20' : 'Roteiro de Estudo'}
                         </span>
                         <h2 className="font-serif text-3xl md:text-4xl font-extrabold text-gray-900 leading-tight [overflow-wrap:anywhere]">{guide.title}</h2>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
                         {/* Edição manual: o usuário ajusta o roteiro com as próprias palavras */}
                         <button
                             onClick={() => setIsEditingGuide(true)}
@@ -238,12 +238,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                         >
                             <Edit className="w-4 h-4" /> Editar
                         </button>
-                        {/* Botão Novo - some em Pareto puro, mas aparece em Livro */}
-                        {!isParetoOnly && (
-                            <button onClick={onReset} className="flex items-center gap-2 px-4 py-2 bg-gray-100 text-gray-600 rounded-lg hover:bg-gray-200 font-bold transition-colors text-sm">
-                                <RefreshCw className="w-4 h-4" /> Regenerar roteiro
-                            </button>
-                        )}
+                        <button type="button" onClick={onReset} className="flex min-h-11 items-center gap-2 rounded-lg bg-gray-100 px-3 text-sm font-bold text-gray-800 hover:bg-gray-200">
+                            <RefreshCw className="h-4 w-4 shrink-0" /> Regenerar roteiro
+                        </button>
                     </div>
                 </div>
 
@@ -284,7 +281,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 )}
                 {guide.objective && guide.overview && guide.overview !== guide.objective && <MarkdownText className="mt-3 text-slate-800">{guide.overview}</MarkdownText>}
                 {guide.prerequisites?.length ? <p className="mt-3 text-sm"><strong>Pré-requisitos</strong> {guide.prerequisites.join(' · ')}</p> : null}
-                {guide.sourceGrounded === undefined && <p className="mt-2 text-xs text-gray-600">Roteiro anterior à verificação de trechos. Compare as referências com a fonte.</p>}
+                {guide.sourceGrounded === undefined && <p className="mt-2 text-xs text-gray-600">Roteiro anterior à verificação de trechos. Use “Regenerar roteiro” para criar uma nova versão com citações verificadas.</p>}
                 {guide.moduleAlignment && (
                     <div className="mt-4 bg-indigo-50/80 border border-indigo-100 rounded-xl p-4">
                         <span className="text-xs font-bold text-indigo-500 uppercase tracking-widest mb-2 flex items-center gap-2">
@@ -597,7 +594,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                                 {([['correct', 'Acertei'], ['partial', 'Parcial'], ['wrong', 'Errei']] as const).map(([value, label]) =>
                                                     <button key={value} type="button" aria-pressed={checkpoint.assessment === value}
                                                         className={`min-h-11 rounded-lg border px-3 font-semibold ${checkpoint.assessment === value ? 'bg-indigo-700 text-white' : 'border-indigo-300 bg-white text-indigo-900'}`}
-                                                        onClick={() => onCheckpointChange(checkpoint.id, { assessment: value, completed: true }, true)}>{label}</button>
+                                                        onClick={() => onCheckpointChange(checkpoint.id, { assessment: value, completed: true })}>{label}</button>
                                                 )}
                                             </div>
                                         )}

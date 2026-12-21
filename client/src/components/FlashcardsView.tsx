@@ -7,7 +7,6 @@ import { Layers, ChevronRight, RefreshCw, Sparkles, Check, Target, Filter } from
 interface FlashcardsViewProps {
   cards: Flashcard[];
   onGenerate: () => void;
-  insufficient?: boolean;
   onUpdateCards?: (cards: Flashcard[]) => void;
 }
 
@@ -20,7 +19,7 @@ const DIFFICULTY_CONFIG = {
   unrated: { label: 'Não Avaliado', color: 'gray', emoji: '⚪', bgClass: 'from-gray-400 to-gray-500' }
 };
 
-export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCards, onGenerate, onUpdateCards, insufficient }) => {
+export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCards, onGenerate, onUpdateCards }) => {
   // Ensure all cards have IDs
   const [cards, setCards] = useState<Flashcard[]>(() =>
     initialCards.map((card, idx) => ({
@@ -118,7 +117,6 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  if (insufficient) return <p role="status" className="rounded-xl bg-white p-5 text-gray-800">A fonte não sustenta cartões distintos. Adicione material ao estudo para montar o baralho.</p>;
 
   // Empty state
   if (!cards || cards.length === 0) {

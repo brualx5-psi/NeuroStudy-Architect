@@ -218,7 +218,8 @@ export const generateDiagramSvg = async (desc: string): Promise<{ url: string }>
 
 export const generateSlides = async (guide: StudyGuide): Promise<Slide[]> => {
   const response = await postJson<{ slides: Slide[] }>('/api/ai?action=slides', { guide });
-  return response.slides || [];
+  if (!Array.isArray(response?.slides)) throw new Error('Resposta inválida ao gerar slides.');
+  return response.slides;
 };
 
 export const generateQuiz = async (
@@ -230,7 +231,8 @@ export const generateQuiz = async (
     guide,
     config
   });
-  return response.quiz || [];
+  if (!Array.isArray(response?.quiz)) throw new Error('Resposta inválida ao gerar quiz.');
+  return response.quiz;
 };
 
 export const evaluateOpenAnswer = async (
@@ -253,7 +255,8 @@ export const evaluateOpenAnswer = async (
 
 export const generateFlashcards = async (guide: StudyGuide): Promise<Flashcard[]> => {
   const response = await postJson<{ flashcards: Flashcard[] }>('/api/ai?action=flashcards', { guide });
-  return response.flashcards || [];
+  if (!Array.isArray(response?.flashcards)) throw new Error('Resposta inválida ao gerar flashcards.');
+  return response.flashcards;
 };
 
 const CHAT_SOURCE_TEXT_CHAR_LIMIT = 120_000;

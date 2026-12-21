@@ -5,7 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const { outputFiles } = await build({
-  entryPoints: ['api/_lib/gemini.ts', 'client/src/services/missionProgress.ts', 'client/src/services/reviewSchedule.ts'],
+  entryPoints: ['api/_lib/gemini.ts', 'api/_lib/studyPedagogy.ts', 'client/src/services/missionProgress.ts', 'client/src/services/reviewSchedule.ts'],
   bundle: true, write: false, format: 'cjs', platform: 'node', outdir: 'test',
   plugins: [{
     name: 'pedagogy-provider-fixture',
@@ -120,12 +120,46 @@ test('PDF de duas páginas mantém o marcador da página realmente extraída', a
   }
   await pdf.destroy();
   const textContent = extraction.map((text, index) => `[Página ${index + 1}]\n${text}`).join('\n');
-  const generator = load('gemini', () => simulatedGuide([extraction[1]]));
+  const reformatted = extraction[1].toUpperCase().replace(',', '').replace('.', ' !').replace(' CONVERGE ', '\n  CONVERGE, ');
+  const generator = load('gemini', () => simulatedGuide([reformatted]));
   const { guide } = await generator.generateStudyGuide('pro', [
     { id: 'pdf', name: 'Séries.pdf', type: 'PDF', textContent }
   ], 'NORMAL', false);
   assert.deepEqual(guide.coreConcepts[0].evidence, { source: 'Séries.pdf', locator: 'Página 2', quote: extraction[1] });
   assert.equal(guide.checkpoints[0].timestamp, 'Página 2');
+});
+
+test('verifica um trecho substancial contínuo sem aceitar uma citação inventada', () => {
+  const { buildEvidenceVerifier, budgetForWords } = load('studyPedagogy');
+  const quote = 'A prática de recuperação exige tentar lembrar antes de consultar o material original.';
+  const verify = buildEvidenceVerifier([{ key: 'PRIMARY', name: 'Aula', type: 'VIDEO', text: '[02:10] ' + quote }]);
+  assert.deepEqual(verify(anchor(quote.toUpperCase().replace('.', '') + ' outra formatação')), {source: 'Aula', quote, locator: '02:10'});
+  assert.equal(verify(anchor('A prática de recuperação exige memorizar todos os parágrafos em ordem alfabética.')), undefined);
+  const medium = budgetForWords(700);
+  assert.equal(medium.concepts, 4);
+  assert.equal(medium.checkpoints, 4);
+  assert(budgetForWords(1800).concepts > medium.concepts);
+});
+
+test('falha de formato inválido é distinta de uma resposta vazia válida', async () => {
+  const fallback = { subject: 'Contraste', coreConcepts: [{ concept: 'A', definition: 'B' }] };
+  for (const generate of ['generateQuiz', 'generateFlashcards', 'generateSlides']) {
+    await assert.rejects(load('gemini', () => [{ titulo: 'Incompleto' }])[generate]('pro', fallback), /INVALID_JSON_FROM_MODEL/);
+    const result = await load('gemini', () => [])[generate]('pro', fallback);
+    assert.deepEqual(result[generate.slice(8).toLowerCase()], []);
+  }
+});
+
+test('limita os conceitos locais por capítulo em vez de repetir o teto do livro', async () => {
+  const text = Array.from({ length: 16 }, (_, index) => `${sentences.join(' ')} Parte ${index}.`).join('\n');
+  const valid = Array.from({ length: 6 }, (_, index) => ({
+    concept: 'Conceito ' + index, definition: 'Definição ' + index, evidence: anchor(sentences[index % sentences.length]),
+  }));
+  const generator = load('gemini', () => ({ subject: 'Livro de teste', overview: 'Prática de estudo.', coreConcepts: valid,
+    chapters: ['Primeira parte', 'Segunda parte'].map(title => ({ title, coreConcepts: valid, supportConcepts: valid })) }));
+  const { guide } = await generator.generateStudyGuide('pro', [{ ...note, content: text }], 'NORMAL', true);
+  assert.equal(guide.bookChapters.length, 2);
+  assert(guide.bookChapters.every(chapter => chapter.coreConcepts.length === 3 && chapter.supportConcepts.length <= 2));
 });
 
 test('fonte mínima pode omitir formatos e progresso conta prática persistida', async () => {
@@ -137,11 +171,12 @@ test('fonte mínima pode omitir formatos e progresso conta prática persistida',
   assert.equal(guide.sourceBudget.quiz, 0);
   assert.match(guide.overview, /trechos verificáveis suficientes/);
   assert.deepEqual((await generator.generateQuiz('pro', guide)).quiz, []);
-  const { missionProgress } = load('missionProgress');
+  const { missionProgress, practiceCapacity } = load('missionProgress');
   const study = { guide: { checkpoints: [{ revealed: true }, { completed: false }] },
     quiz: [{ id: 'q1' }], quizPractice: { firstAttempts: { q1: { status: 'partial', answer: 'uma parte' } } },
     flashcards: [{ id: 'f1', difficulty: 'hard', lastReviewedAt: 100 }] };
   assert.equal(missionProgress(JSON.parse(JSON.stringify(study))).percent, 75);
+  assert.equal(missionProgress({ ...study, quiz: null, practiceCapacity: practiceCapacity(study) }).percent, 50);
   const { REVIEW_INTERVALS, reviewSeries } = load('reviewSchedule');
   const date = new Date(2026, 11, 21, 12);
   assert.deepEqual(REVIEW_INTERVALS, [1, 3, 7, 14, 30]);

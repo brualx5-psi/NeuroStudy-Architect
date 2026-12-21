@@ -1,5 +1,5 @@
-import { missionProgress } from './services/missionProgress';
-import { dateAfterDays, reviewSeries } from './services/reviewSchedule';
+import { missionProgress, practiceCapacity } from './services/missionProgress';
+import { dateAfterDays } from './services/reviewSchedule';
 import { Capacitor } from '@capacitor/core';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { InputType, ProcessingState, StudyGuide, StudySession, Folder, StudySource, StudyMode, SlideContent, PdfPageSelectionMetadata } from './types';
@@ -33,6 +33,8 @@ import { useAuth, AuthProvider } from './contexts/AuthContext';
 import { useSettings, SettingsProvider } from './contexts/SettingsContext';
 import { PublicRequestError } from './services/requestError';
 import { ActionError } from './components/ActionError';
+import { StudyConfirmation } from './components/StudyConfirmation';
+import { acknowledgeCheckpointDrafts, restoreCheckpointDrafts, saveCheckpointDraft } from './services/checkpointDrafts';
 import { PublicPage, isInfoPage } from './pages/PublicPages';
 import { EXAMPLE_GUIDE, EXAMPLE_SOURCE, EXAMPLE_SOURCE_NAME } from './config/exampleStudy';
 import { LoginPage } from './pages/LoginPage';
@@ -133,6 +135,12 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     const [showSettingsModal, setShowSettingsModal] = useState(false);
     const [initialSettingsTab, setInitialSettingsTab] = useState<'search' | 'productivity' | 'account'>('search');
     const [processingState, setProcessingState] = useState<ProcessingState>({ isLoading: false, error: null, step: 'idle' });
+    const generationPending = useRef(false);
+    const [confirmation, setConfirmation] = useState<{ title: string; message: string; action: string; run: () => void } | null>(null);
+    useLayoutEffect(() => {
+        if (processingState.isLoading || processingState.error || processingState.notice) scrollArea.current?.scrollTo({ top: 0, behavior: 'instant' });
+    }, [processingState.isLoading, processingState.error, processingState.notice]);
+
     const [saveStatus, setSaveStatus] = useState<SaveStatus>({ state: 'idle' });
     const [showUnsupportedLinkModal, setShowUnsupportedLinkModal] = useState(false);
 
@@ -172,6 +180,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         if (sessionRef.current !== session || sequence !== saveSequenceRef.current) return;
 
         if (result.cloudSaved) {
+            acknowledgeCheckpointDrafts(session.userId, nextStudies);
             retryCount.current = 0;
             setSaveStatus({ state: 'saved', message: 'Salvo na nuvem', updatedAt: Date.now() });
             return;
@@ -254,7 +263,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             if (sessionRef.current !== session) return;
             studiesRef.current = data.studies;
             foldersRef.current = data.folders;
-            setStudies(data.studies);
+            setStudies(restoreCheckpointDrafts(session.userId, data.studies));
             setFolders(data.folders);
             hasLoadedRef.current = true;
             setDataLoading(false);
@@ -356,7 +365,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     }, [studies, settings.notifications.reviewReminders]);
 
     useEffect(() => {
-        setProcessingState(previous => previous.error ? { isLoading: false, error: null, step: 'idle' } : previous);
+        setProcessingState(previous => previous.error || previous.notice ? { isLoading: false, error: null, step: 'idle' } : previous);
         setIsEditingTitle(false);
         setEditTitleInput('');
         setIsMobileMenuOpen(false);
@@ -1045,10 +1054,15 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         }
     };
 
-    const handleGenerateGuideForStudy = async (studyId: string, sources: StudySource[], mode: StudyMode, isBook: boolean, moduleContext?: string) => {
+    const handleGenerateGuideForStudy = async (studyId: string, sources: StudySource[], mode: StudyMode, isBook: boolean, moduleContext?: string, acceptedTruncation = false) => {
         // ADMIN BYPASS
+        if (generationPending.current) return;
         const original = studiesRef.current.find(s => s.id === studyId);
-        if (!original || !hasLoadedRef.current) return;
+        const session = sessionRef.current;
+        if (!original || !session || !hasLoadedRef.current) {
+            reportProcessingError(null, 'O estudo ainda não está disponível. Abra-o novamente e tente gerar o roteiro.', handleGenerateGuide);
+            return;
+        }
         const roadmapCheck = canPerformAction(planName, usage, sources, 'roadmap', { isAdmin });
 
         if (!roadmapCheck.allowed) {
@@ -1059,17 +1073,22 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         // Encontra a fonte primária para definir o passo inicial (transcribing vs analyzing)
         const primarySource = sources.find(s => s.isPrimary) || sources[0];
         const primarySourceLength = primarySource ? getPrimarySourceContextLength(primarySource) : 0;
-        if (primarySourceLength > PRIMARY_SOURCE_CONTEXT_CHAR_LIMIT) {
-            const proceed = window.confirm(
-                `A fonte principal tem ${primarySourceLength.toLocaleString()} caracteres. Para este roteiro, a IA consegue usar diretamente os primeiros ${PRIMARY_SOURCE_CONTEXT_CHAR_LIMIT.toLocaleString()} caracteres da fonte principal.\n\n` +
-                'Para não perder o final da fala do professor, o ideal é dividir a transcrição em partes/roteiros menores.\n\n' +
-                'Deseja gerar mesmo assim usando o início da fonte?'
-            );
-            if (!proceed) return;
+        if (!acceptedTruncation && primarySourceLength > PRIMARY_SOURCE_CONTEXT_CHAR_LIMIT) {
+            const advice = primarySource?.type === InputType.VIDEO
+                ? 'Para não perder o final da fala do professor, divida a transcrição em estudos menores.'
+                : 'O restante da fonte ficará de fora. Para cobrir o material completo, divida-o em estudos menores.';
+            setConfirmation({
+                title: 'Gerar com parte da fonte?',
+                message: `O roteiro usará os primeiros ${PRIMARY_SOURCE_CONTEXT_CHAR_LIMIT.toLocaleString('pt-BR')} caracteres da fonte principal. ${advice}`,
+                action: 'Gerar com esse trecho',
+                run: () => void handleGenerateGuideForStudy(studyId, sources, mode, isBook, moduleContext, true),
+            });
+            return;
         }
         const isVideo = primarySource?.type === InputType.VIDEO;
         const isBinary = sources.some(s => s.type === InputType.PDF || s.type === InputType.EPUB || s.type === InputType.MOBI); // Simplificação
 
+        generationPending.current = true;
         setProcessingState({ isLoading: true, error: null, step: isVideo ? 'transcribing' : 'analyzing' });
         const progressTimer = setTimeout(() => { setProcessingState(prev => ({ ...prev, step: 'generating' })); }, 3500);
         try {
@@ -1077,7 +1096,15 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             // ATENÇÃO: Agora passamos o ARRAY de fontes para o geminiService
             const guide = await generateStudyGuide(sources, mode, isBinary, isBook, moduleContext);
 
-            if (!hasLoadedRef.current) return;
+            if (sessionRef.current !== session || !hasLoadedRef.current) return;
+            if (guide.sourceGrounded && !guide.coreConcepts?.length && !guide.supportConcepts?.length &&
+                !guide.checkpoints?.length && !guide.bookChapters?.some(chapter => chapter.coreConcepts?.length || chapter.supportConcepts?.length)) {
+                setProcessingState({ isLoading: false, error: null, step: 'idle',
+                    notice: { message: 'As fontes não ofereceram trechos verificáveis suficientes para montar um roteiro. Confira as fontes ou tente gerar de novo.',
+                        previousContent: Boolean(original.guide) },
+                    retry: () => void handleGenerateGuideForStudy(studyId, sources, mode, isBook, moduleContext, acceptedTruncation) });
+                return;
+            }
             const generated = withGeneratedGuide(studiesRef.current, original, guide);
             setStudiesAndPersist(generated.studies);
             setProcessingState({ isLoading: false, error: null, step: 'idle' });
@@ -1085,109 +1112,109 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 setActiveStudyId(generated.result.id);
                 setActiveTab('guide');
             }
-        } catch (err: any) {
+        } catch (err) {
+            if (sessionRef.current !== session) return;
             if (isUsageLimitError(err)) {
                 openUsageLimitModal(err.reason as LimitReason);
                 setProcessingState({ isLoading: false, error: null, step: 'idle' });
                 return;
             }
-            reportProcessingError(err, 'Não conseguimos gerar o roteiro. Confira se as fontes estão acessíveis e tente novamente.',
-                () => void handleGenerateGuideForStudy(studyId, sources, mode, isBook, moduleContext));
+            reportProcessingError(err, 'Não foi possível gerar o roteiro agora. Suas fontes foram salvas.',
+                () => void handleGenerateGuideForStudy(studyId, sources, mode, isBook, moduleContext, acceptedTruncation));
         } finally {
+            generationPending.current = false;
             clearTimeout(progressTimer);
+            setProcessingState(previous => previous.isLoading ? { isLoading: false, error: null, step: 'idle' } : previous);
         }
     };
-    const handleGenerateGuide = async () => {
-        if (!activeStudy || activeStudy.sources.length === 0) return;
 
-        // ADMIN BYPASS
-        const check = canPerformAction(planName, usage, activeStudy.sources, 'roadmap', { isAdmin });
-
-        if (!check.allowed) {
-            openUsageLimitModal(check.reason || 'monthly_limit');
+    const handleGenerateGuide = () => {
+        if (generationPending.current) return;
+        const study = studiesRef.current.find(item => item.id === activeIdRef.current);
+        if (!study?.sources.length) {
+            setActiveTab('sources');
+            reportProcessingError(null, 'Adicione uma fonte na aba Fontes para gerar o roteiro.', handleGenerateGuide);
             return;
         }
-
-        if ((activeStudy.guide || activeStudy.quiz || activeStudy.slides || activeStudy.flashcards) &&
-            !window.confirm('Gerar em uma nova versão? O estudo atual e suas atividades serão mantidos.')) return;
-        const folderContext = getFolderModuleContext(activeStudy.folderId);
-        await handleGenerateGuideForStudy(activeStudy.id, activeStudy.sources, activeStudy.mode, activeStudy.isBook || false, folderContext);
+        const run = () => void handleGenerateGuideForStudy(study.id, study.sources, study.mode, Boolean(study.isBook), getFolderModuleContext(study.folderId));
+        if (study.guide || study.quiz?.length || study.slides?.length || study.flashcards?.length) {
+            setConfirmation({ title: 'Regenerar roteiro?', message: 'O novo roteiro será salvo como uma nova versão. Seu estudo, suas respostas e suas revisões atuais continuarão na biblioteca.', action: 'Gerar nova versão', run });
+        } else run();
     };
 
-    const handleGenerateSlides = async () => {
-        // Slides é recurso PRO apenas
-        if (!isPaid) {
-            setShowSubscriptionModal(true);
-            return;
-        }
-        if (!activeStudy?.guide) return;
-        if (activeStudy.slides?.length && !window.confirm('Substituir o material já gerado?')) return;
-        setProcessingState({ isLoading: true, error: null, step: 'slides' });
-        try {
-            const slides = await generateSlides(activeStudy.guide);
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, slides: slides.length ? slides : s.slides ?? [], updatedAt: Date.now() } : s);
-            setStudiesAndPersist(nextStudies, 'critical');
-        } catch (err: any) {
-            if (isUsageLimitError(err)) {
-                openUsageLimitModal(err.reason as LimitReason);
-                setProcessingState(prev => ({ ...prev, error: null }));
-            } else {
-                reportProcessingError(err, 'Não conseguimos gerar os slides. Aguarde alguns instantes e tente novamente.', () => void handleGenerateSlides());
+    const handleGenerateFormat = <T,>(
+        format: 'slides' | 'quiz' | 'flashcards', label: string,
+        request: (study: StudySession, guide: StudyGuide) => Promise<T[]>,
+        update: (study: StudySession, items: T[]) => Partial<StudySession>,
+    ) => {
+        const studyId = activeIdRef.current;
+        const previousContent = Boolean(studiesRef.current.find(study => study.id === studyId)?.[format]?.length);
+        const run = async () => {
+            if (generationPending.current) return;
+            const study = studiesRef.current.find(item => item.id === studyId);
+            const guide = study?.guide;
+            const session = sessionRef.current;
+            if (!study || !guide || !session) {
+                reportProcessingError(null, 'Gere ou abra o roteiro deste estudo antes de criar atividades.', () => void run());
+                return;
             }
-        } finally {
-            setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
-        }
-    };
-    const handleGenerateQuiz = async (config?: any) => {
-        if (!activeStudy?.guide) return;
-        // ADMIN BYPASS
-        const quizCheck = canPerformAction(planName, usage, activeStudy.sources, 'quiz', { textInput: JSON.stringify(activeStudy.guide), isAdmin });
-        if (!quizCheck.allowed) {
-            openUsageLimitModal(quizCheck.reason || 'monthly_tokens_exhausted');
-            return;
-        }
-        setProcessingState({ isLoading: true, error: null, step: 'quiz' });
-        try {
-            const quiz = await generateQuiz({ ...activeStudy.guide, flashcards: activeStudy.flashcards ?? undefined }, activeStudy.mode || StudyMode.NORMAL, config);
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, quiz, quizPractice: undefined, updatedAt: Date.now() } : s);
-            setStudiesAndPersist(nextStudies, 'critical');
-        } catch (err: any) {
-            if (isUsageLimitError(err)) {
-                openUsageLimitModal(err.reason as LimitReason);
-                setProcessingState(prev => ({ ...prev, error: null }));
-            } else {
-                reportProcessingError(err, 'Não conseguimos gerar o quiz. Aguarde alguns instantes e tente novamente.', () => void handleGenerateQuiz(config));
+            if (format === 'slides' && !isPaid) {
+                setShowSubscriptionModal(true);
+                return;
             }
-        } finally {
-            setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
-        }
-    };
-    const handleGenerateFlashcards = async () => {
-        if (!activeStudy?.guide) return;
-        if (activeStudy.flashcards?.length && !window.confirm('Substituir o material já gerado?')) return;
-        // ADMIN BYPASS
-        const flashcardsCheck = canPerformAction(planName, usage, activeStudy.sources, 'flashcards', { textInput: JSON.stringify(activeStudy.guide), isAdmin });
-        if (!flashcardsCheck.allowed) {
-            openUsageLimitModal(flashcardsCheck.reason || 'monthly_tokens_exhausted');
-            return;
-        }
-        setProcessingState({ isLoading: true, error: null, step: 'flashcards' });
-        try {
-            const flashcards = await generateFlashcards({ ...activeStudy.guide, quiz: activeStudy.quiz ?? undefined });
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, flashcards: flashcards.length ? flashcards : s.flashcards ?? [], updatedAt: Date.now() } : s);
-            setStudiesAndPersist(nextStudies, 'critical');
-        } catch (err: any) {
-            if (isUsageLimitError(err)) {
-                openUsageLimitModal(err.reason as LimitReason);
-                setProcessingState(prev => ({ ...prev, error: null }));
-            } else {
-                reportProcessingError(err, 'Não conseguimos gerar os flashcards. Aguarde alguns instantes e tente novamente.', () => void handleGenerateFlashcards());
+            if (format !== 'slides') {
+                const check = canPerformAction(planName, usage, study.sources, format, { textInput: JSON.stringify(guide), isAdmin });
+                if (!check.allowed) {
+                    openUsageLimitModal(check.reason || 'monthly_tokens_exhausted');
+                    return;
+                }
             }
-        } finally {
-            setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
-        }
+            generationPending.current = true;
+            setProcessingState({ isLoading: true, error: null, step: format });
+            try {
+                const items = await request(study, guide);
+                if (sessionRef.current !== session) return;
+                if (!items.length) {
+                    setProcessingState({ isLoading: false, error: null, step: 'idle',
+                        notice: { message: `O roteiro não ofereceu material suficiente para gerar ${label}. Adicione fontes ao estudo ou tente novamente.`, previousContent },
+                        retry: () => void run() });
+                    return;
+                }
+                const next = studiesRef.current.map(item => item.id === studyId ? { ...item, ...update(item, items), updatedAt: Date.now() } : item);
+                setStudiesAndPersist(next);
+            } catch (error) {
+                if (sessionRef.current !== session) return;
+                if (isUsageLimitError(error)) openUsageLimitModal(error.reason as LimitReason);
+                else {
+                    reportProcessingError(error, `Não foi possível gerar ${label} agora. Tente novamente em instantes.`, () => void run());
+                    setProcessingState(previous => ({ ...previous, previousContent }));
+                }
+            } finally {
+                generationPending.current = false;
+                setProcessingState(previous => previous.isLoading ? { isLoading: false, error: null, step: 'idle' } : previous);
+            }
+        };
+        if (previousContent) {
+            setConfirmation({ title: `Regenerar ${label}?`, message: 'O material atual só será substituído quando a nova geração tiver sucesso.', action: 'Gerar nova versão', run: () => void run() });
+        } else void run();
     };
-    const handleClearQuiz = () => { if (!activeStudyId) return; setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, quiz: null, quizPractice: undefined } : s)); };
+
+    const handleGenerateSlides = () => handleGenerateFormat('slides', 'slides',
+        (_, guide) => generateSlides(guide), (_, slides) => ({ slides }));
+    const handleGenerateQuiz = (config?: Parameters<typeof generateQuiz>[2]) => handleGenerateFormat('quiz', 'quiz',
+        (study, guide) => generateQuiz({ ...guide, flashcards: study.flashcards ?? undefined }, study.mode || StudyMode.NORMAL, config),
+        (study, quiz) => ({ quiz, quizPractice: undefined, practiceCapacity: practiceCapacity(study, quiz.length) }));
+    const handleGenerateFlashcards = () => handleGenerateFormat('flashcards', 'flashcards',
+        (study, guide) => generateFlashcards({ ...guide, quiz: study.quiz ?? undefined }),
+        (study, flashcards) => ({ flashcards, practiceCapacity: practiceCapacity(study, 0, flashcards.length) }));
+
+    const handleClearQuiz = () => {
+        const id = activeIdRef.current;
+        if (!id) return;
+        setConfirmation({ title: 'Limpar o quiz?', message: 'As questões e as respostas deste quiz serão removidas.', action: 'Limpar quiz',
+            run: () => setStudiesAndPersist(studiesRef.current.map(study => study.id === id
+                ? { ...study, practiceCapacity: practiceCapacity(study), quiz: null, quizPractice: undefined, updatedAt: Date.now() } : study)) });
+    };
     const handleStartSession = () => {
         if (!isOnboardingComplete) {
             setShowOnboarding(true);
@@ -1425,9 +1452,9 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
             <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden relative">
                 <header className="relative z-20 shrink-0 border-b border-stone-200 bg-white px-3 py-2 dark:border-stone-700 dark:bg-stone-900 sm:px-5">
-                    <div className="flex items-start gap-2 sm:gap-3">
+                    <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap sm:gap-3">
                         <button type="button" aria-label="Abrir biblioteca" className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-stone-700 hover:bg-stone-100 dark:text-stone-100 md:hidden" onClick={() => setIsMobileMenuOpen(true)}><Menu className="h-6 w-6" /></button>
-                        <div className="min-w-0 flex-1 py-1">
+                        <div className="order-last min-w-0 basis-full py-1 sm:order-none sm:flex-1 sm:basis-auto">
                             {activeStudy ? (
                                 <>
                                     {isEditingTitle ? (
@@ -1439,7 +1466,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             <button type="button" className="flex min-h-8 max-w-full items-start gap-2 rounded text-left"
                                                 title={studyTitle(activeStudy)}
                                                 onClick={() => { setEditTitleInput(studyTitle(activeStudy)); setIsEditingTitle(true); }}>
-                                                <span className="min-w-0 truncate">{studyTitle(activeStudy)}</span><Edit aria-label="Renomear" className="mt-1 h-4 w-4 shrink-0 text-teal-700 dark:text-teal-300" />
+                                                <span className="min-w-0 [overflow-wrap:anywhere]">{studyTitle(activeStudy)}</span><Edit aria-label="Renomear" className="mt-1 h-4 w-4 shrink-0 text-teal-700 dark:text-teal-300" />
                                             </button>
                                         </h1>
                                     )}
@@ -1447,7 +1474,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                 </>
                             ) : <h1 className="pt-2 text-lg font-bold">Biblioteca</h1>}
                         </div>
-                        <div className="relative flex shrink-0 items-center gap-1">
+                        <div className="relative ml-auto flex shrink-0 items-center gap-1">
                 <ChatWidget
                     studyId={activeStudy?.id}
                     studyGuide={activeStudy?.guide || null}
@@ -1495,11 +1522,22 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
                     {processingState.error && <ActionError message={processingState.error}
                         onRetry={processingState.retry}
+                        dismissLabel={processingState.previousContent ? 'Voltar ao conteúdo anterior' : undefined}
                         onDismiss={() => setProcessingState({ isLoading: false, error: null, step: 'idle' })} />}
+                    {processingState.notice && <div role="status" className="mx-auto mb-4 mt-3 max-w-4xl rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                        <p>{processingState.notice.message}</p>
+                        {processingState.notice.previousContent && <p className="mt-1">O conteúdo anterior continua disponível.</p>}
+                        <div className="flex flex-wrap gap-4">
+                            <button type="button" className="min-h-11 font-bold underline" onClick={processingState.retry}>Gerar novamente</button>
+                            <button type="button" className="min-h-11 font-semibold" onClick={() => setProcessingState({ isLoading: false, error: null, step: 'idle' })}>
+                                {processingState.notice.previousContent ? 'Voltar ao conteúdo anterior' : 'Fechar aviso'}
+                            </button>
+                        </div>
+                    </div>}
 
                     {activeStudy ? (
                         processingState.isLoading ? (
-                            <div className="flex items-center justify-center h-full min-h-[500px]">
+                            <div role="status" aria-label="Gerando material de estudo" className="flex items-center justify-center min-h-[50vh]">
                                 <ProcessingStatus step={processingState.step} size="large" mode={activeStudy.mode} isBook={activeStudy.isBook} />
                             </div>
                         ) : (
@@ -1641,6 +1679,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             {mission.total > 0 && <>
                                                 <progress className="mt-1 w-full accent-indigo-700" aria-label="Atividades praticadas" value={mission.done} max={mission.total} />
                                                 <p>{mission.checkpointsDone}/{mission.checkpoints} checkpoints · {mission.quizDone}/{mission.questions} questões · {mission.cardsDone}/{mission.cards} cartões</p>
+                                                <p className="mt-1 text-xs text-indigo-800">Formatos maiores podem aumentar a meta. Remover ou trocar um material não reduz a meta.</p>
                                             </>}
                                             {!!activeStudy.slides?.length && <p className="mt-1">Slides prontos para consulta</p>}
                                         </section>
@@ -1755,7 +1794,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                                                     }`}>
                                                                     <div className="absolute inset-0 bg-white/20 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
                                                                     <GenerateIcon className="w-8 h-8 animate-pulse" />
-                                                                    <span className="relative">{isParetoStudy ? 'Gerar Resumo 80/20' : 'Gerar Roteiro NeuroStudy'}</span>
+                                                                    <span className="relative">{activeStudy.guide ? 'Regenerar roteiro' : isParetoStudy ? 'Gerar Resumo 80/20' : 'Gerar Roteiro NeuroStudy'}</span>
                                                                 </button>
                                                             </div>
                                                         )}
@@ -1770,12 +1809,16 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                                 onReset={handleGenerateGuide}
                                                 hasQuiz={Boolean(activeStudy.quiz?.length)}
                                                 hasFlashcards={Boolean(activeStudy.flashcards?.length)}
-                                                onCheckpointChange={(id, patch, schedule) => {
+                                                onCheckpointChange={(id, patch) => {
                                                     const next = studiesRef.current.map(study => {
                                                         if (study.id !== activeStudy.id || !study.guide) return study;
-                                                        const checkpoints = study.guide.checkpoints?.map(item => item.id === id ? { ...item, ...patch } : item);
-                                                        const dates = schedule && !study.nextReviewDate ? reviewSeries() : study.reviewDates;
-                                                        return { ...study, guide: { ...study.guide, checkpoints }, reviewDates: dates, nextReviewDate: dates?.[0] ?? study.nextReviewDate, updatedAt: Date.now() };
+                                                        const checkpoints = study.guide.checkpoints?.map(item => {
+                                                            if (item.id !== id) return item;
+                                                            const answerEditedAt = patch.answer === undefined ? item.answerEditedAt
+                                                                : saveCheckpointDraft(user.id, study.id, item, patch.answer);
+                                                            return { ...item, ...patch, answerEditedAt };
+                                                        });
+                                                        return { ...study, guide: { ...study.guide, checkpoints }, updatedAt: Date.now() };
                                                     });
                                                     if (patch.answer !== undefined) setStudies(next);
                                                     else setStudiesAndPersist(next);
@@ -1793,15 +1836,14 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             />
                                         )}
 
-                                        {activeTab === 'slides' && !processingState.isLoading && (<div className="space-y-6">{activeStudy.guide?.sourceBudget?.slides === 0 || activeStudy.slides?.length === 0 ? (<p className="rounded-xl bg-white p-5 text-gray-800">A fonte não sustenta slides distintos. Adicione material ao estudo.</p>) : activeStudy.slides ? (<SlidesView key={activeStudy.id} slides={activeStudy.slides} onRegenerate={handleGenerateSlides} onUpdateSlides={(newSlides) => setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, slides: newSlides } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Monitor className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Slides de Aula</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Transforme o roteiro em uma apresentação estruturada.</p><button onClick={handleGenerateSlides} className="bg-indigo-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-indigo-700 transition-colors">Gerar Slides com IA</button></div>)}</div>)}
+                                        {activeTab === 'slides' && !processingState.isLoading && (<div className="space-y-6">{activeStudy.slides?.length ? (<SlidesView key={activeStudy.id} slides={activeStudy.slides} onRegenerate={handleGenerateSlides} onUpdateSlides={(newSlides) => setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, slides: newSlides } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Monitor className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Slides de Aula</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Transforme o roteiro em uma apresentação estruturada.</p><button onClick={handleGenerateSlides} className="bg-indigo-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-indigo-700 transition-colors">Gerar Slides com IA</button></div>)}</div>)}
                                         {activeTab === 'quiz' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.quiz || activeStudy.guide) ? (<QuizView key={activeStudy.id} questions={activeStudy.quiz || []} maxQuestions={activeStudy.guide?.sourceBudget?.quiz}
-                                            insufficient={activeStudy.guide?.sourceBudget?.quiz === 0 || activeStudy.quiz?.length === 0}
                                             practice={activeStudy.quizPractice} onPracticeChange={update => {
                                                const ids = activeStudy.quiz?.map(q => q.id).join('|');
                                                setStudies(prev => prev.map(study => study.id === activeStudy.id && study.quiz?.map(q => q.id).join('|') === ids
                                                    ? { ...study, quizPractice: update(study.quizPractice ?? {}), updatedAt: Date.now() } : study));
                                             }} onGenerate={handleGenerateQuiz} onClear={handleClearQuiz} onUsageLimit={openUsageLimitModal} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><CheckCircle className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Quiz de Recuperação Ativa</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Teste seu conhecimento para fortalecer as conexões neurais.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
-                                        {activeTab === 'flashcards' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.flashcards || activeStudy.guide) ? (<FlashcardsView key={activeStudy.id} cards={activeStudy.flashcards || []} insufficient={activeStudy.guide?.sourceBudget?.flashcards === 0 || activeStudy.flashcards?.length === 0} onGenerate={handleGenerateFlashcards} onUpdateCards={updatedCards => setStudiesAndPersist(studiesRef.current.map(s => s.id === activeStudy.id ? { ...s, flashcards: updatedCards, updatedAt: Date.now() } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Layers className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Flashcards</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Pratique a recuperação ativa com cartões.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
+                                        {activeTab === 'flashcards' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.flashcards || activeStudy.guide) ? (<FlashcardsView key={activeStudy.id} cards={activeStudy.flashcards || []} onGenerate={handleGenerateFlashcards} onUpdateCards={updatedCards => setStudiesAndPersist(studiesRef.current.map(s => s.id === activeStudy.id ? { ...s, flashcards: updatedCards, updatedAt: Date.now() } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Layers className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Flashcards</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Pratique a recuperação ativa com cartões.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
 
                                         {/* NOVAS VIEWS MAP E CONNECTIONS */}
                                         {activeTab === 'map' && !processingState.isLoading && activeStudy.guide && (
@@ -1890,6 +1932,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                         initialTab={initialSettingsTab}
                     />
                 )}
+                {confirmation && <StudyConfirmation {...confirmation} onCancel={() => setConfirmation(null)}
+                    onConfirm={() => { setConfirmation(null); confirmation.run(); }} />}
                 {usageLimit.isOpen && (
                     <UsageLimitModal
                         isOpen={usageLimit.isOpen}

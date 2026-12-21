@@ -53,6 +53,7 @@ export interface Checkpoint {
   completed?: boolean;
   revealed?: boolean;
   answer?: string;
+  answerEditedAt?: number;
   assessment?: 'correct' | 'partial' | 'wrong';
   evidence?: SourceEvidence;
   minutes?: number;
@@ -120,6 +121,7 @@ export interface StudySession {
   reviewStep?: number;
   reviewDates?: number[];
   quizPractice?: QuizPractice;
+  practiceCapacity?: { quiz: number; flashcards: number };
 }
 
 export interface Folder {
@@ -157,6 +159,8 @@ export interface StudySource {
 export interface ProcessingState {
   isLoading: boolean;
   error: string | null;
+  notice?: { message: string; previousContent: boolean };
+  previousContent?: boolean;
   retry?: () => void;
   step: 'idle' | 'transcribing' | 'analyzing' | 'generating' | 'slides' | 'quiz' | 'flashcards';
 }

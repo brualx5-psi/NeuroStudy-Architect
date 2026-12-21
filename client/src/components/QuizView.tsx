@@ -9,14 +9,13 @@ interface QuizViewProps {
   questions: QuizQuestion[];
   onGenerate: (config: { quantity: number, difficulty: 'easy' | 'medium' | 'hard' | 'mixed', distribution?: { mc: number, open: number } }) => void;
   onClear: () => void;
-  insufficient?: boolean;
   maxQuestions?: number;
   practice?: QuizPractice;
   onPracticeChange: (update: (previous: QuizPractice) => QuizPractice) => void;
   onUsageLimit?: (reason: LimitReason) => void;
 }
 
-export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onClear, onUsageLimit, practice, onPracticeChange, insufficient, maxQuestions }) => {
+export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onClear, onUsageLimit, practice, onPracticeChange, maxQuestions }) => {
   const usePracticeField = <K extends keyof QuizPractice>(key: K) => {
     const value = (practice?.[key] ?? {}) as NonNullable<QuizPractice[K]>;
     const update = (next: React.SetStateAction<NonNullable<QuizPractice[K]>>) => {
@@ -36,7 +35,8 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
   const [showResults, setShowResults] = useState(false);
 
   // Estados de Configuração
-  const [quantity, setQuantity] = useState(() => Math.min(maxQuestions ?? 6, 6));
+  const questionLimit = Math.max(1, maxQuestions ?? 12);
+  const [quantity, setQuantity] = useState(() => Math.min(questionLimit, 6));
   const [distMode, setDistMode] = useState<'auto' | 'custom'>('auto');
   const [mcCount, setMcCount] = useState(3);
   const [openCount, setOpenCount] = useState(3);
@@ -76,12 +76,13 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
       const firstResult = firstAttemptResults[q.id];
       if (!firstResult) continue;
 
-      byDifficulty[q.difficulty].total++;
+      const difficulty = byDifficulty[q.difficulty] ?? byDifficulty.medium;
+      difficulty.total++;
       byType[q.type].total++;
 
       if (firstResult.status === 'correct') {
         correct++;
-        byDifficulty[q.difficulty].correct++;
+        difficulty.correct++;
         byType[q.type].correct++;
       } else {
         if (firstResult.status === 'partial') partial++;
@@ -195,7 +196,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
       case 'easy': return <span className="text-xs px-2 py-0.5 rounded border border-green-200 bg-green-50 text-green-700 font-bold uppercase tracking-wider">Fácil</span>;
       case 'medium': return <span className="text-xs px-2 py-0.5 rounded border border-yellow-200 bg-yellow-50 text-yellow-700 font-bold uppercase tracking-wider">Médio</span>;
       case 'hard': return <span className="text-xs px-2 py-0.5 rounded border border-red-200 bg-red-50 text-red-700 font-bold uppercase tracking-wider">Difícil</span>;
-      default: return null;
+      default: return <span className="rounded border border-gray-300 bg-white px-2 py-0.5 text-xs font-semibold text-gray-700">Dificuldade não informada</span>;
     }
   };
 
@@ -215,7 +216,6 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
     return 'Hora de revisar o material. Não desista!';
   };
 
-  if (insufficient) return <p role="status" className="rounded-xl bg-white p-5 text-gray-800">A fonte não sustenta questões distintas com evidência. Adicione material ao estudo para gerar um quiz.</p>;
 
   if (!questions || questions.length === 0) {
     return (
@@ -227,7 +227,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
           <div>
             <label className="block text-sm font-bold text-gray-700 mb-2">Quantidade de Questões</label>
             <div className="flex gap-3 mb-3">
-              {[...new Set([3, 6, 9, 12].map(n => Math.min(n, maxQuestions ?? 12)))].map(n => (
+              {[...new Set([3, 6, 9, 12].map(n => Math.min(n, questionLimit)))].map(n => (
                 <button key={n} onClick={() => setQuantity(n)} className={`flex-1 py-3 px-3 rounded-lg border font-medium transition-all ${quantity === n ? 'bg-indigo-50 text-indigo-700 border-indigo-500 ring-1 ring-indigo-500' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
                   {n}
                 </button>
@@ -399,11 +399,11 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
             {/* Actions */}
             <div className="flex gap-3 pt-2">
               <button
-                onClick={onClear}
+                onClick={() => onGenerate({ quantity, difficulty, distribution: { mc: mcCount, open: openCount } })}
                 className="flex-1 py-3 bg-white border border-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-50 transition-all flex items-center justify-center gap-2"
               >
                 <RefreshCw className="w-4 h-4" />
-                Novo Quiz
+                Regerar quiz
               </button>
               <button
                 onClick={() => setShowResults(false)}
@@ -443,7 +443,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
       )}
 
       {/* Header */}
-      <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
+      <div className="flex flex-wrap justify-between gap-2 items-center bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
         <h2 className="font-bold text-gray-700 flex items-center gap-2"><FileText className="w-5 h-5 text-indigo-500" /> Quiz ({questions.length} questões)</h2>
         <div className="flex gap-2">
           <button onClick={() => onGenerate({ quantity, difficulty, distribution: { mc: mcCount, open: openCount } })} className="text-xs flex items-center gap-1 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium transition-colors" title="Regerar"><RefreshCw className="w-3 h-3" /> Regerar</button>
@@ -480,13 +480,12 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
 
         return (
           <div key={q.id} className={containerClass}>
-            <div className={`p-4 border-b flex justify-between items-center ${isChecked ? 'bg-gray-50/50' : 'bg-gray-50'}`}>
-              <div className="flex items-center gap-3"><span className="font-bold text-sm text-gray-500">QUESTÃO {index + 1}</span>{getDifficultyBadge(q.difficulty)}</div>
+            <div className={`p-4 border-b flex flex-wrap gap-2 justify-between items-center ${isChecked ? 'bg-gray-50/50' : 'bg-gray-50'}`}>
+              <div className="flex min-w-0 flex-wrap items-center gap-2"><span className="font-bold text-sm text-gray-700">QUESTÃO {index + 1}</span>{getDifficultyBadge(q.difficulty)}<span className="rounded bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-900 [overflow-wrap:anywhere]">{q.topic ? `Conceito · ${q.topic}` : 'Conceito não informado'}</span></div>
               <span className={`text-xs px-2 py-1 rounded font-bold uppercase ${q.type === 'multiple_choice' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>{q.type === 'multiple_choice' ? 'Alternativa' : 'Dissertativa'}</span>
             </div>
             <div className="p-6">
               <h3 className="text-lg font-bold text-gray-900 mb-4">{q.question}</h3>
-              {q.topic && <p className="mb-3 text-sm font-semibold text-indigo-900">Conceito · {q.topic}</p>}
               {isChecked && (q.type === 'open' || isRevealed || isAnswerCorrect(q)) && <EvidenceQuote evidence={q.evidence} />}
 
               {q.type === 'multiple_choice' && q.options && (

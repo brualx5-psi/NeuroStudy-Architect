@@ -1,4 +1,4 @@
-import { buildEvidenceVerifier, formatBudget, itemKey, sourceBudget, uniqueBy, type Evidence } from './studyPedagogy.js';
+import { budgetForWords, buildEvidenceVerifier, formatBudget, itemKey, sourceWordCount, uniqueBy, type Evidence } from './studyPedagogy.js';
 
 import { GoogleGenAI, Schema, Type } from '@google/genai';
 import { PLAN_LIMITS, PlanName, TokenTaskType } from './planLimits.js';
@@ -817,7 +817,8 @@ export const generateStudyGuide = async (
       text: (src.textContent || src.content).slice(0, MAX_CHARS_PER_COMPLEMENT)
     }))
   ];
-  const budget = sourceBudget(groundingSources.map(source => source.text));
+  const wordCount = sourceWordCount(groundingSources.map(source => source.text));
+  const budget = budgetForWords(wordCount);
   const verifyEvidence = buildEvidenceVerifier(groundingSources);
   combinedContext += `${primaryText.slice(0, 100000)}\n\n`;
 
@@ -945,7 +946,7 @@ export const generateStudyGuide = async (
          * MODO NORMAL: 150-250 palavras por capitulo (texto fluido e completo).
          * MODO HARD: 250-400 palavras por capitulo (analise profunda).
      - 'paretoChunk': O "Insight de Ouro" (80/20) especifico deste capitulo. DEVE estar ancorado em um termo ou conceito EXPLICITO do material.
-     - 'coreConcepts': Extraia 2 ou 3 conceitos-chave DESTE capitulo. Cada conceito DEVE citar ao menos 1 termo ou exemplo do texto original.
+     - 'coreConcepts': Extraia ate 3 conceitos-chave DESTE capitulo, conforme o material. Cada conceito DEVE citar um trecho do texto original.
      - 'supportConcepts': Se as Fontes Complementares trouxerem algo sobre este capitulo, insira aqui.
      - 'reflectionQuestion': Uma pergunta direta para o aluno testar se entendeu a essencia do capitulo.
      - 'learningOutcome': (NOVO) "Ao final deste capitulo, o estudante deve ser capaz de..." (1 frase objetiva).
@@ -1080,9 +1081,10 @@ export const generateStudyGuide = async (
   guide.supportConcepts = concepts(guide.supportConcepts)
     .filter(item => !coreNames.has(itemKey(item.concept))).slice(0, budget.support);
   if (Array.isArray(guide.bookChapters)) {
+    const chapterBudget = budgetForWords(wordCount / Math.max(1, guide.bookChapters.length));
     guide.bookChapters = guide.bookChapters.map((chapter: Record<string, unknown>) => ({
-      ...chapter, coreConcepts: concepts(chapter.coreConcepts).slice(0, budget.concepts),
-      supportConcepts: concepts(chapter.supportConcepts).slice(0, budget.support)
+      ...chapter, coreConcepts: concepts(chapter.coreConcepts).slice(0, Math.min(3, chapterBudget.concepts)),
+      supportConcepts: concepts(chapter.supportConcepts).slice(0, Math.min(2, chapterBudget.support))
     }));
   }
   guide.checkpoints = uniqueBy(validateItems(guide.checkpoints), item => item.question || item.mission)
@@ -1147,6 +1149,7 @@ export const generateSlides = async (planName: PlanName, guide: any) => {
   - Se a aula for tecnica/conceitual, organize os slides por mecanismos, distincao pratica, erro comum e aplicacao citados no roteiro.
   - Bullets devem ser curtos, mas especificos; evite bullet vago como "conceitos principais" sem nomear qual conceito/marco do roteiro.
   - speakerNotes deve dizer exatamente o que explicar naquele slide usando o conteudo do roteiro, sem inventar exemplos externos.
+  - Retorne [] se o roteiro nao sustentar um slide com conteudo verificavel.
 
   Gere ate ${maxSlides} slides distintos; se o material for curto, dispense capa e fechamento separados. Cada slide trata de um passo ou relacao. Use "sequence" (array de 2–4 rotulos curtos de um fluxo real) somente quando houver sequencia verificavel. Cada slide deve ter:
   - "title": Titulo especifico e fiel ao roteiro.
@@ -1173,12 +1176,14 @@ export const generateSlides = async (planName: PlanName, guide: any) => {
     temperature: 0.25
   });
 
-  const parsed = JSON.parse(text.replace(/```json/g, '').replace(/```/g, '').trim() || '[]');
-  const slides = Array.isArray(parsed) ? uniqueBy(parsed, slide => slide?.title).slice(0, maxSlides)
-    .filter(slide => Array.isArray(slide?.bullets) && typeof slide.speakerNotes === 'string')
+  const parsed = parseJsonArray(text);
+  const slides = uniqueBy(parsed.filter(slide => typeof slide?.title === 'string' &&
+    Array.isArray(slide.bullets) && slide.bullets.some(bullet => typeof bullet === 'string' && bullet.trim()) &&
+    typeof slide.speakerNotes === 'string'), slide => slide.title).slice(0, maxSlides)
     .map(slide => ({ ...slide, bullets: uniqueBy<string>(slide.bullets.filter((bullet: unknown) => typeof bullet === 'string'), bullet => bullet).slice(0, 4),
       sequence: Array.isArray(slide.sequence) ? uniqueBy<string>(slide.sequence.filter((item: unknown) => typeof item === 'string'), item => item).slice(0, 4) : undefined
-    })) : [];
+    }));
+  if (parsed.length && !slides.length) throw new Error('INVALID_JSON_FROM_MODEL');
   return { slides, usageTokens, rawResponse: response };
 };
 
@@ -1213,6 +1218,7 @@ export const generateQuiz = async (
   - Varie entre julgar uma decisao em um caso e justificar um criterio. Deixe lacunas pontuais e recordacao de um detalhe para os flashcards.
   - Nao refaca as perguntas ou testes de memoria do baralho existente: ${JSON.stringify(existingCards)}.
   - Em cada questao use evidenceIndex (indice zero-based de uma evidencia fornecida). Sem evidencia que sustente a resposta, omita a questao.
+  - Retorne [] se nao houver evidencia suficiente para nenhuma questao distinta.
   EVIDENCIAS DISPONIVEIS: ${JSON.stringify(evidence)}
   - Para dissertativas, rubric e uma lista de criterios verificaveis e independentes.
   - Distribuicao desejada, se houver material suficiente:
@@ -1295,15 +1301,17 @@ export const generateQuiz = async (
     throw error;
   }
 
-  const quiz = uniqueBy(parsed, q => q?.question).flatMap((q, index) => {
-    if (typeof q.question !== 'string' || typeof q.explanation !== 'string') return [];
+  const questions = uniqueBy(parsed.filter(q => typeof q?.question === 'string' && typeof q.explanation === 'string' && (
+    q.type === 'open' ? typeof q.correctAnswer === 'string' : q.type === 'multiple_choice' &&
+    Array.isArray(q.options) && q.options.length === 4 && q.options.every(option => typeof option === 'string') &&
+    uniqueBy(q.options, option => option).length === 4 &&
+    Number.isInteger(q.correctAnswer) && q.correctAnswer >= 0 && q.correctAnswer <= 3
+  )), q => q.question);
+  if (parsed.length && !questions.length) throw new Error('INVALID_JSON_FROM_MODEL');
+  const quiz = questions.flatMap((q, index) => {
     if (cardQuestions.has(itemKey(q.question))) return [];
     const citation = Number.isInteger(q.evidenceIndex) ? evidence[q.evidenceIndex] : undefined;
     if (guide.sourceGrounded && !citation) return [];
-    if (q.type === 'multiple_choice' && (!Array.isArray(q.options) || q.options.length !== 4 ||
-      uniqueBy(q.options, option => option).length !== 4 ||
-      !Number.isInteger(q.correctAnswer) || q.correctAnswer < 0 || q.correctAnswer > 3)) return [];
-    if (q.type !== 'multiple_choice' && (q.type !== 'open' || typeof q.correctAnswer !== 'string')) return [];
     const { evidenceIndex, evidence: ignored, rubric: rawRubric, ...question } = q;
     const rubric = q.type === 'open' && Array.isArray(rawRubric)
       ? uniqueBy(rawRubric.filter(item => typeof item === 'string'), item => item).slice(0, 6)
@@ -1343,7 +1351,7 @@ export const generateFlashcards = async (planName: PlanName, guide: any) => {
   - Se conceitos tecnicos aparecem apenas como pano de fundo, nao transforme os flashcards em glossario tecnico.
   - nao puxe definicoes genericas de fora so porque o assunto sugere; use apenas o que esta no roteiro acima.
 
-  QUANTIDADE: ate ${maxCards} cartoes distintos. Use menos se faltar conteudo.
+  QUANTIDADE: ate ${maxCards} cartoes distintos. Use menos se faltar conteudo. Retorne [] se nenhum cartao puder ser criado a partir do roteiro.
   Priorize application (decisao rapida) e cloze (uma lacuna com uma unica resposta), depois definition.
   Evite pedir uma lista ou reusar perguntas de justificativa, reservadas ao quiz.
   Nao repita as atividades que ja existem no quiz: ${JSON.stringify(existingQuestions)}.
@@ -1392,8 +1400,10 @@ export const generateFlashcards = async (planName: PlanName, guide: any) => {
     throw error;
   }
 
-  const flashcards = uniqueBy(uniqueBy(parsed.filter(card => typeof card?.front === 'string' &&
-    typeof card.back === 'string' && card.back.trim().length <= 180 &&
+  const cards = parsed.filter(card => typeof card?.front === 'string' && card.front.trim() &&
+    typeof card.back === 'string' && card.back.trim());
+  if (parsed.length && !cards.length) throw new Error('INVALID_JSON_FROM_MODEL');
+  const flashcards = uniqueBy(uniqueBy(cards.filter(card => card.back.trim().length <= 180 &&
     !quizQuestions.has(itemKey(card.front))), card => card.front), card => card.back)
     .slice(0, maxCards).map((card, index) => ({ ...card, id: `fc-${Date.now()}-${index}` }));
 
@@ -1883,15 +1893,25 @@ export const generateDiagram = async (planName: PlanName, desc: string) => {
     .replace(/^\s*mermaid\s*/i, '')
     .trim();
 
-  if (!code.toLowerCase().startsWith('graph')) {
-    if (code.includes('-->') || code.includes('---')) {
+  if (!/^(?:graph|flowchart)\b/i.test(code)) {
+    if (/-->|---|==>|\.->/.test(code)) {
       code = `graph TD\n${code}`;
     } else {
       code = '';
     }
   }
 
-  if (!code || !isDiagramRelated(code, context)) {
+  // Normalize Mermaid link variants and use a neutral label for an unspecified relation.
+  code = code.split('\n').map(line => {
+    if (/^\s*(?:%%|classDef\b|style\b|linkStyle\b)/i.test(line)) return line;
+    return line.replace(/\s--\s+([^>\[\]]+?)\s*-->/g, ' -->|$1|')
+      .replace(/-\.\s*([^>\[\]]*?)\s*\.->/g, (_, label: string) => `-->|${label.trim() || 'se relaciona com'}|`)
+      .replace(/==>|---(?=\s*\w)/g, '-->')
+      .replace(/-->(\s*)\|\s*\|/g, '-->|se relaciona com|')
+      .replace(/-->\s*(?!\s|\|)(?=\w)/g, '-->|se relaciona com| ');
+  }).join('\n');
+
+  if (!code.includes('-->|') || !isDiagramRelated(code, context)) {
     const hasContext = context.subject || context.concepts.length > 0;
     if (!hasContext) {
       if (process.env.DEBUG_DIAGRAM_LOGS === '1') {

@@ -29,22 +29,22 @@ const getIcon = (label: string) => {
 };
 
 export const MindMapNode = memo(({ data, id }: any) => {
-    const { label, level = 1 } = data;
+    const { label, level = 1, vertical } = data;
     const color = getColor(id + label, level);
     const Icon = getIcon(label);
 
     const isRoot = level === 0;
 
     return (
-        <div className="relative group">
+        <div className="group relative w-[164px]">
             {/* Handles invisíveis para conexão */}
-            <Handle type="target" position={Position.Left} className="w-1 h-1 !bg-transparent !border-0" />
-            <Handle type="source" position={Position.Right} className="w-1 h-1 !bg-transparent !border-0" />
+            <Handle type="target" position={vertical ? Position.Top : Position.Left} className="w-1 h-1 !bg-transparent !border-0" />
+            <Handle type="source" position={vertical ? Position.Bottom : Position.Right} className="w-1 h-1 !bg-transparent !border-0" />
 
             <div
                 className={`
-          relative flex items-center gap-3 px-6 py-4 rounded-full border-b-4 transition-transform hover:-translate-y-1 hover:scale-105 duration-300 cursor-pointer
-          ${color.bg} ${color.border} ${color.text} ${isRoot ? 'shadow-2xl scale-110 min-w-[200px] justify-center' : 'shadow-xl min-w-[160px]'}
+          relative flex min-h-[76px] items-center gap-2 rounded-2xl border-b-4 px-2 py-2 cursor-grab
+          ${color.bg} ${color.border} ${color.text} ${isRoot ? 'shadow-lg' : 'shadow-sm'}
           ${color.shadow}
         `}
             >
@@ -52,12 +52,12 @@ export const MindMapNode = memo(({ data, id }: any) => {
                 <div className="absolute top-1 left-4 right-4 h-1/2 bg-white/20 rounded-full blur-[2px]" />
 
                 {/* Ícone */}
-                <div className={`p-2 bg-white/20 rounded-full backdrop-blur-sm ${isRoot ? 'w-12 h-12' : 'w-8 h-8'} flex items-center justify-center`}>
-                    <Icon className={isRoot ? 'w-7 h-7' : 'w-5 h-5'} />
+                <div className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/20">
+                    <Icon className="h-4 w-4" />
                 </div>
 
                 {/* Texto */}
-                <span className={`font-bold ${isRoot ? 'text-xl uppercase tracking-wider' : 'text-sm'}`}>
+                <span className="min-w-0 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">
                     {label}
                 </span>
             </div>

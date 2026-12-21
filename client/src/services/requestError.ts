@@ -6,7 +6,7 @@ const publicMessages: Record<string, string> = {
   TOO_MANY_SOURCES: 'O estudo tem mais fontes do que seu plano permite. Remova uma fonte e tente novamente.',
   MONTHLY_LIMIT: 'O limite mensal do seu plano foi atingido. Confira o painel de uso.',
   FETCH_FAILED: 'Não conseguimos obter a transcrição. Confira se o vídeo tem legendas ou cole o texto.',
-  gemini_error: 'O serviço de IA falhou ao gerar o roteiro. Tente novamente em alguns instantes.',
+  gemini_error: 'O serviço de IA não conseguiu gerar o conteúdo agora. Tente novamente em alguns instantes.',
   generation_timeout: 'A IA demorou a responder. Tente novamente ou use um trecho menor da fonte.',
   invalid_input: 'Confira o endereço ou o DOI e tente novamente.',
   preview_failed: 'Não conseguimos abrir a prévia. Confira se o link está acessível.',

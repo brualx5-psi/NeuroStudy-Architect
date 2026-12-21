@@ -249,7 +249,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
 
                   <div className="p-4 rounded-xl border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-700 flex items-center justify-between">
                     <div>
-                      <p className="text-sm font-bold text-gray-800 dark:text-slate-100">Mostrar Pomodoro flutuante</p>
+                      <p className="text-sm font-bold text-gray-800 dark:text-slate-100">Mostrar Pomodoro no rodapé</p>
                       <p className="text-xs text-gray-500 dark:text-slate-400">Oculta ou exibe o widget.</p>
                     </div>
                     <label className="inline-flex items-center cursor-pointer">
@@ -302,7 +302,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
                       </label>
                     </div>
                   </div>
-                  <p className="text-[11px] text-gray-400 dark:text-slate-500">Esses valores serão usados como padrão no Pomodoro flutuante.</p>
+                  <p className="text-[11px] text-gray-400 dark:text-slate-500">Esses valores serão usados como padrão no Pomodoro.</p>
                 </div>
               </div>
             )}
