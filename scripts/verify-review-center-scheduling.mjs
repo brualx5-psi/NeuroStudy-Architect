@@ -8,8 +8,8 @@ const results = read('client/src/components/ResultsView.tsx');
 
 const checks = [
   {
-    name: 'agendamento salva nextReviewDate e updatedAt independente do Google Agenda',
-    pass: app.includes('nextReviewDate: timestamp') && app.includes('updatedAt: Date.now()') && app.includes('if (openCalendar)')
+    name: 'agendamento salva a série e a próxima data independentemente do Google Agenda',
+    pass: app.includes('reviewDates: dates, updatedAt: Date.now()') && app.includes('nextReviewDate: dates[0]') && app.includes('if (openCalendar)')
   },
   {
     name: 'badge/notificação do sino considera qualquer revisão do dia, não apenas horário já vencido',
@@ -25,11 +25,11 @@ const checks = [
   },
   {
     name: 'Central mostra nome do roteiro/estudo e ação Abrir roteiro',
-    pass: center.includes('study.guide?.title || study.title') && center.includes('Abrir roteiro') && app.includes("setActiveTab(study?.guide ? 'guide' : 'sources')")
+    pass: center.includes('studyTitle(study)') && center.includes('Abrir roteiro') && app.includes("setActiveTab(study?.guide ? 'guide' : 'sources')")
   },
   {
     name: 'Modal deixa claro que Google Agenda é opcional e a Central sempre salva',
-    pass: modal.includes('Salva na Central das Revisões') && modal.includes('Também abrir Google Agenda') && modal.includes('Salvar <ChevronRight')
+    pass: modal.includes('salvas na Central de Revisões') && modal.includes('Abrir a primeira revisão no Google Agenda') && modal.includes('onSchedule(dates, addToCalendar)')
   },
   {
     name: 'Botão do roteiro não usa placeholder falso para agendar',

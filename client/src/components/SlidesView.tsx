@@ -6,10 +6,11 @@ import PptxGenJS from 'pptxgenjs';
 
 interface SlidesViewProps {
   slides: SlideContent[];
+  onRegenerate?: () => void;
   onUpdateSlides?: (newSlides: SlideContent[]) => void;
 }
 
-export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }) => {
+export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides, onRegenerate }) => {
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isEditing, setIsEditing] = useState(false);
   const [editedSlides, setEditedSlides] = useState<SlideContent[]>(slides);
@@ -17,6 +18,7 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
 
   React.useEffect(() => {
     setEditedSlides(slides);
+    setCurrentSlide(index => Math.min(index, Math.max(0, slides.length - 1)));
   }, [slides]);
 
   const nextSlide = () => { if (currentSlide < slides.length - 1) setCurrentSlide(currentSlide + 1); };
@@ -77,6 +79,10 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
             maxWidth: width - 120,
           });
           yPos -= 35;
+        }
+
+        if (slide.sequence && slide.sequence.length > 1) {
+          page.drawText(slide.sequence.join(' > '), { x: 50, y: 155, size: 13, font: boldFont, maxWidth: width - 100 });
         }
 
         // Speaker Notes (at bottom)
@@ -163,6 +169,10 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
           valign: 'top',
         });
 
+        if (slide.sequence && slide.sequence.length > 1) {
+          pptSlide.addText(slide.sequence.join(' → '), { x: 0.5, y: 5.4, w: 12, h: 0.7, fontSize: 16, color: '3730A3' });
+        }
+
         // Speaker Notes
         if (slide.speakerNotes) {
           pptSlide.addNotes(slide.speakerNotes);
@@ -190,7 +200,8 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
 
   if (!slides || slides.length === 0) return <div className="text-center p-8 text-gray-500">Nenhum slide gerado ainda.</div>;
 
-  const slide = isEditing ? editedSlides[currentSlide] : slides[currentSlide];
+  const position = Math.min(currentSlide, slides.length - 1);
+  const slide = (isEditing ? editedSlides[position] : slides[position]) || slides[position];
 
   return (
     <div className="w-full max-w-4xl mx-auto space-y-4">
@@ -218,7 +229,7 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
       </div>
 
       {/* Toolbar de Controle */}
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         {/* Export Buttons */}
         <div className="flex items-center gap-2">
           <button
@@ -239,6 +250,7 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
           </button>
         </div>
 
+        {onRegenerate && !isEditing && <button type="button" onClick={onRegenerate} className="min-h-11 rounded-lg border border-indigo-200 px-3 font-semibold text-indigo-900">Regerar slides</button>}
         {/* Edit Toggle */}
         {!isEditing ? (
           <button onClick={() => setIsEditing(true)} className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-200 text-gray-600 rounded-lg text-sm font-bold hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition-all shadow-sm">
@@ -255,21 +267,21 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
       </div>
 
       {/* Slide Preview */}
-      <div className={`aspect-video bg-white rounded-xl shadow-lg border border-gray-200 overflow-hidden flex flex-col relative transition-all ${isEditing ? 'ring-4 ring-indigo-100' : ''}`}>
-        <div className="flex-1 p-12 flex flex-col justify-center bg-gradient-to-br from-white to-slate-50">
+      <div className={`min-h-60 bg-white rounded-xl shadow-lg border border-gray-200 overflow-hidden flex flex-col relative transition-all ${isEditing ? 'ring-4 ring-indigo-100' : ''}`}>
+        <div className="flex-1 p-4 sm:p-8 flex flex-col justify-center bg-gradient-to-br from-white to-slate-50">
           {isEditing ? (
             <input
               value={slide.title}
               onChange={(e) => updateSlideField('title', e.target.value)}
-              className="text-3xl font-bold text-slate-800 mb-8 border-b-4 border-indigo-500 pb-4 w-full bg-transparent outline-none focus:bg-indigo-50/50 rounded"
+              className="text-xl sm:text-3xl font-bold text-slate-800 mb-4 border-b-4 border-indigo-500 pb-4 w-full bg-transparent outline-none focus:bg-indigo-50/50 rounded"
             />
           ) : (
-            <h2 className="text-3xl font-bold text-slate-800 mb-8 border-b-4 border-indigo-500 pb-4 inline-block self-start">{slide.title}</h2>
+            <h2 className="text-xl sm:text-3xl font-bold text-slate-800 mb-4 border-b-4 border-indigo-500 pb-4 inline-block self-start">{slide.title}</h2>
           )}
 
           <ul className="space-y-4">
             {slide.bullets.map((bullet, idx) => (
-              <li key={idx} className="flex items-center gap-3 text-xl text-slate-700">
+              <li key={idx} className="flex items-center gap-3 text-base sm:text-xl text-slate-700">
                 <span className="mt-2 w-2 h-2 rounded-full bg-indigo-500 shrink-0" />
                 {isEditing ? (
                   <input
@@ -283,6 +295,14 @@ export const SlidesView: React.FC<SlidesViewProps> = ({ slides, onUpdateSlides }
               </li>
             ))}
           </ul>
+          {slide.sequence && slide.sequence.length > 1 && (
+            <ol aria-label="Fluxo do conceito" className="mt-5 flex flex-wrap items-center gap-2 text-sm font-medium text-indigo-950">
+              {slide.sequence.map((step, index) => <li key={index} className="flex items-center gap-2">
+                {index > 0 && <span aria-hidden="true">→</span>}
+                <span className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2">{step}</span>
+              </li>)}
+            </ol>
+          )}
         </div>
         <div className="h-12 bg-slate-100 flex items-center justify-between px-6 text-sm text-slate-500 border-t border-gray-200">
           <span>NeuroStudy Architect</span>

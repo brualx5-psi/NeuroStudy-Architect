@@ -48,13 +48,13 @@ function loadWithEnv(env, unavailable = []) {
       subject: 'Aprendizado',
       overview: 'Tente lembrar antes de reler.',
       coreConcepts: [],
-      checkpoints: [{ mission: 'Responda de memória.' }],
+      checkpoints: [{ mission: 'Responda de memória.', evidence: { sourceKey: 'PRIMARY', quote: 'Recupere a resposta antes de consultar suas anotações.' } }],
     }) };
   });
   return module.exports;
 }
 
-const source = [{ id: 'source', name: 'Texto de teste', type: 'TEXT', content: 'Recupere a resposta antes de consultar suas anotações.' }];
+const source = [{ id: 'source', name: 'Texto de teste', type: 'TEXT', content: 'Recupere a resposta antes de consultar suas anotações. Em seguida, confira o material para corrigir a resposta.' }];
 
 const defaults = loadWithEnv({});
 const { guide } = await defaults.generateStudyGuide('free', source, 'NORMAL', false);

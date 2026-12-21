@@ -16,7 +16,17 @@ export enum StudyMode {
   PARETO = 'PARETO'
 }
 
+export interface SourceEvidence {
+  source: string;
+  quote: string;
+  locator?: string;
+}
+
 export interface CoreConcept {
+  evidence?: SourceEvidence;
+  example?: string;
+  counterexample?: string;
+  difficulty?: 'easy' | 'medium' | 'hard';
   concept: string;
   definition: string;
   tools?: {
@@ -34,13 +44,18 @@ export interface Checkpoint {
   timestamp: string;
   sourceLocator?: string; // Ex.: "Aula 00:05-00:10 • Slides/PDF pág. 3-4"
   lookFor: string;      // "O que procurar"
-  noteExactly: string;  // "Escreva exatamente isso"
+  noteExactly: string;  // "Resposta-modelo"
   drawExactly: string;  // "Desenhe exatamente isso"
   drawLabel?: 'suggestion' | 'none';
   question: string;
   imageUrl?: string;    // Para retrocompatibilidade ou cache visual
   diagramCode?: string; // O código Mermaid editável
   completed?: boolean;
+  revealed?: boolean;
+  answer?: string;
+  assessment?: 'correct' | 'partial' | 'wrong';
+  evidence?: SourceEvidence;
+  minutes?: number;
 }
 
 export interface StudyGuide {
@@ -48,6 +63,11 @@ export interface StudyGuide {
   title: string;
   overview: string;
   moduleAlignment?: string;
+  objective?: string;
+  prerequisites?: string[];
+  summary?: string;
+  sourceBudget?: { quiz: number; flashcards: number; slides: number };
+  sourceGrounded?: boolean;
   globalApplication?: string;
   coreConcepts: CoreConcept[];
 
@@ -98,6 +118,8 @@ export interface StudySession {
   updatedAt: number;
   nextReviewDate?: number;
   reviewStep?: number;
+  reviewDates?: number[];
+  quizPractice?: QuizPractice;
 }
 
 export interface Folder {
@@ -150,6 +172,7 @@ export interface SlideContent {
   title: string;
   bullets: string[];
   speakerNotes: string;
+  sequence?: string[];
 }
 
 export interface QuizQuestion {
@@ -158,9 +181,28 @@ export interface QuizQuestion {
   difficulty: 'easy' | 'medium' | 'hard';
   topic?: string; // Subtopic of the question
   question: string;
+  evidence?: SourceEvidence;
+  rubric?: string[];
   options?: string[];
   correctAnswer: number | string; // Index for MC, Expected Answer text for Open
   explanation: string;
+}
+
+export type AttemptStatus = 'correct' | 'partial' | 'wrong';
+export interface OpenEvaluation {
+  status: AttemptStatus;
+  feedback: string;
+  strengths?: string[];
+  missing?: string[];
+}
+
+export interface QuizPractice {
+  answers?: Record<string, string>;
+  checked?: Record<string, boolean>;
+  firstAttempts?: Record<string, { status: AttemptStatus; answer: string }>;
+  explanations?: Record<string, boolean>;
+  revealed?: Record<string, boolean>;
+  evaluations?: Record<string, OpenEvaluation>;
 }
 
 export type FlashcardDifficulty = 'easy' | 'medium' | 'hard' | 'unrated';
@@ -171,6 +213,8 @@ export interface Flashcard {
   back: string;
   difficulty?: FlashcardDifficulty;
   lastReviewedAt?: number;
+  nextReviewAt?: number;
+  kind?: 'application' | 'cloze' | 'definition';
 }
 
 // === PERFIL DO USUÁRIO (Onboarding) ===

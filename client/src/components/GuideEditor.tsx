@@ -324,7 +324,7 @@ export const GuideEditor: React.FC<GuideEditorProps> = ({ guide, onSave, onCance
                                     <Field label="Missão" rows={2} value={checkpoint.mission} onChange={(value) => updateField('mission', value)} />
                                     <Field label="O que procurar" rows={3} value={checkpoint.lookFor} onChange={(value) => updateField('lookFor', value)} />
                                     <Field
-                                        label="Escreva exatamente isso"
+                                        label="Resposta-modelo"
                                         rows={4}
                                         value={checkpoint.noteExactly}
                                         onChange={(value) => updateField('noteExactly', value)}

@@ -47,6 +47,7 @@ export const parseMermaidToFlow = (mermaidCode: string): { nodes: Node[], edges:
                 let targetRaw = parts[1].trim();
 
                 // Handle Mermaid labeled arrows: A -->|label| B
+                const label = targetRaw.match(/^\|([^|]+)\|/)?.[1]?.trim();
                 sourceRaw = sourceRaw.replace(/\|[^|]*\|\s*$/g, '').trim();
                 targetRaw = targetRaw.replace(/^\|[^|]*\|\s*/g, '').trim();
 
@@ -98,7 +99,9 @@ export const parseMermaidToFlow = (mermaidCode: string): { nodes: Node[], edges:
                         source: sourceId,
                         target: targetId,
                         type: 'default', // Bezier curvo (orgânico)
-                        animated: true,
+                        label,
+                        labelStyle: { fill: '#1c1917', fontWeight: 600, fontSize: 13 },
+                        labelBgStyle: { fill: '#fff', fillOpacity: 0.94 },
                         style: { stroke: '#94a3b8', strokeWidth: 3 },
                     });
                 }
@@ -113,14 +116,14 @@ export const getLayoutedElements = (nodes: Node[], edges: Edge[]) => {
     const dagreGraph = new dagre.graphlib.Graph();
     dagreGraph.setDefaultEdgeLabel(() => ({}));
 
-    dagreGraph.setGraph({ rankdir: 'LR' }); // Left to Right layout (Mind Map style)
+    dagreGraph.setGraph({ rankdir: 'LR', ranksep: 90 }); // Left to Right layout (Mind Map style)
 
     nodes.forEach((node) => {
         dagreGraph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
     });
 
     edges.forEach((edge) => {
-        dagreGraph.setEdge(edge.source, edge.target);
+        dagreGraph.setEdge(edge.source, edge.target, { width: Math.min(150, (String(edge.label || '').length * 7)), height: 16 });
     });
 
     dagre.layout(dagreGraph);

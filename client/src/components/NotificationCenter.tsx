@@ -98,6 +98,9 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                         <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${dateBadge.color}`}>{dateBadge.label}</span>
                     </div>
                     <h4 className="font-bold text-gray-800 text-sm line-clamp-2">{title}</h4>
+                    {!!study.reviewDates?.length && <p className="mt-1 text-xs text-gray-700">
+                        {study.reviewDates.map(date => new Date(date).toLocaleDateString('pt-BR')).join(' · ')}
+                    </p>}
                     <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600">
                         <FileText className="w-3 h-3" /> Abrir roteiro
                     </div>

@@ -65,6 +65,8 @@ export const buildStudyGuideMarkdown = (guide: StudyGuide) => {
     guide.coreConcepts.forEach((concept, index) => {
       lines.push(`### ${index + 1}. ${cleanInline(concept.concept) || 'Conceito'}`, '');
       pushIfPresent(lines, concept.definition);
+      if (concept.evidence) pushKeyValue(lines, 'Fonte', [concept.evidence.source, concept.evidence.locator, '“' + concept.evidence.quote + '”'].filter(Boolean).join(' · '));
+      pushKeyValue(lines, 'Complemento da IA · Exemplo', concept.example);
 
       if (concept.tools?.feynman || concept.tools?.example || concept.tools?.interdisciplinary) {
         lines.push('#### Ferramentas de compreensão', '');
@@ -80,6 +82,8 @@ export const buildStudyGuideMarkdown = (guide: StudyGuide) => {
     guide.supportConcepts.forEach((concept, index) => {
       lines.push(`### ${index + 1}. ${cleanInline(concept.concept) || 'Conceito de suporte'}`, '');
       pushIfPresent(lines, concept.definition);
+      if (concept.evidence) pushKeyValue(lines, 'Fonte', [concept.evidence.source, concept.evidence.locator, '“' + concept.evidence.quote + '”'].filter(Boolean).join(' · '));
+      pushKeyValue(lines, 'Complemento da IA · Exemplo', concept.example);
     });
   }
 
@@ -114,10 +118,11 @@ export const buildStudyGuideMarkdown = (guide: StudyGuide) => {
     lines.push('## Checkpoints / Checklist de Estudo', '');
     guide.checkpoints.forEach((checkpoint, index) => {
       lines.push(`### Checkpoint ${index + 1}${checkpoint.timestamp ? ` — ${checkpoint.timestamp}` : ''}`, '');
-      pushKeyValue(lines, 'Referência da fonte', checkpoint.sourceLocator);
+      const evidence = checkpoint.evidence;
+      pushKeyValue(lines, 'Referência da fonte', evidence ? [evidence.source, evidence.locator, '“' + evidence.quote + '”'].filter(Boolean).join(' · ') : checkpoint.sourceLocator);
       pushKeyValue(lines, 'Missão', checkpoint.mission);
       pushKeyValue(lines, 'O que procurar', checkpoint.lookFor);
-      pushKeyValue(lines, 'Escreva exatamente isso', checkpoint.noteExactly);
+      pushKeyValue(lines, 'Resposta-modelo', checkpoint.noteExactly);
       pushKeyValue(lines, 'Sugestão de desenho', checkpoint.drawExactly);
       pushKeyValue(lines, 'Pergunta de recuperação', checkpoint.question);
     });

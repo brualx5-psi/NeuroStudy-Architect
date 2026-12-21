@@ -162,7 +162,7 @@ export const MethodologyModal: React.FC<MethodologyModalProps> = ({ onClose, onC
                     <strong>Conceito:</strong> A Curva do Esquecimento é implacável.
                   </p>
                   <p className="text-sm text-gray-700 mt-2">
-                    <strong>Na Plataforma:</strong> Agendamos revisões estratégicas (1, 7, 14, 30 dias) e usamos Flashcards. O objetivo é mover o conteúdo da memória curta para a <strong>memória de longo prazo</strong>.
+                    <strong>Na Plataforma:</strong> Agendamos revisões estratégicas (1, 3, 7, 14 e 30 dias) e usamos Flashcards. A prática distribuída ajuda a retomar o conteúdo em momentos diferentes.
                   </p>
                 </div>
               </div>
@@ -432,7 +432,7 @@ export const MethodologyModal: React.FC<MethodologyModalProps> = ({ onClose, onC
                       <p className="text-indigo-700">Abra a seção quando precisar, sintetize com suas palavras e não copie tudo. Recolha depois para testar sua memória.</p>
                     </div>
                     <div className="bg-white/80 p-3 rounded-xl border border-indigo-100">
-                      <strong className="text-indigo-800 block mb-1">3. Escreva Exatamente Isso: tente antes, revele depois</strong>
+                      <strong className="text-indigo-800 block mb-1">3. Resposta-modelo: tente antes, revele depois</strong>
                       <p className="text-indigo-700">Use o olho como gabarito. Primeiro escreva com suas palavras; depois revele para comparar e corrigir lacunas.</p>
                     </div>
                     <div className="bg-white/80 p-3 rounded-xl border border-indigo-100">

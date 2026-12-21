@@ -1,113 +1,37 @@
 import React, { useState } from 'react';
-import { Calendar, Clock, CheckCircle, X, ChevronRight } from './Icons';
+import { REVIEW_INTERVALS, reviewSeries } from '../services/reviewSchedule';
+import { X } from './Icons';
 
 interface ReviewSchedulerModalProps {
   onClose: () => void;
-  onSchedule: (date: number, openCalendar: boolean) => void;
+  onSchedule: (dates: number[], openCalendar: boolean) => void;
   studyTitle?: string;
 }
 
 export const ReviewSchedulerModal: React.FC<ReviewSchedulerModalProps> = ({ onClose, onSchedule, studyTitle }) => {
-  const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [dates] = useState(() => reviewSeries());
   const [addToCalendar, setAddToCalendar] = useState(false);
-
-  // Opções baseadas na Curva de Esquecimento de Ebbinghaus
-  const strategies = [
-    {
-      label: 'Amanhã (24h)',
-      days: 1,
-      desc: 'Primeira revisão. Recupera ~100% da memória.',
-      color: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-    },
-    {
-      label: 'Em 1 Semana (7 dias)',
-      days: 7,
-      desc: 'Segunda revisão. Consolidação neural.',
-      color: 'border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100'
-    },
-    {
-      label: 'Em 2 Semanas (14 dias)',
-      days: 14,
-      desc: 'Terceira revisão. Fortalecimento de longo prazo.',
-      color: 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-    },
-    {
-      label: 'Em 1 Mês (30 dias)',
-      days: 30,
-      desc: 'Revisão final. Conhecimento cristalizado.',
-      color: 'border-green-200 bg-green-50 text-green-700 hover:bg-green-100'
-    },
-  ];
-
-  const handleConfirm = () => {
-    if (selectedOption !== null) {
-      const date = new Date();
-      date.setDate(date.getDate() + selectedOption);
-      onSchedule(date.getTime(), addToCalendar);
-      onClose();
-    }
-  };
-
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-in zoom-in-95 duration-300">
-
-        {/* Header Compacto */}
-        <div className="bg-indigo-600 p-4 text-white text-center relative">
-          <button onClick={onClose} className="absolute top-3 right-3 text-white/70 hover:text-white transition-colors"><X className="w-4 h-4" /></button>
-          <div className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-2 backdrop-blur-md">
-            <Calendar className="w-5 h-5 text-white" />
-          </div>
-          <h3 className="text-lg font-bold">Agendar Revisão</h3>
-          <p className="text-indigo-100 text-[10px] mt-1 max-w-xs mx-auto">Salva na Central das Revisões. Google Agenda é opcional.</p>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <section role="dialog" aria-modal="true" aria-labelledby="review-title" className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 text-gray-900 shadow-2xl">
+        <div className="flex items-start justify-between gap-2">
+          <h3 id="review-title" className="text-lg font-bold">Agendar série de revisões</h3>
+          <button type="button" aria-label="Fechar" onClick={onClose}><X className="h-5 w-5" /></button>
         </div>
-
-        {/* Body Compacto */}
-        <div className="p-4 space-y-2">
-          {strategies.map((strategy) => (
-            <button
-              key={strategy.days}
-              onClick={() => setSelectedOption(strategy.days)}
-              className={`w-full flex items-center justify-between p-3 rounded-lg border transition-all group ${selectedOption === strategy.days ? 'border-indigo-600 ring-1 ring-indigo-200 shadow-sm' : `border-transparent ${strategy.color}`}`}
-            >
-              <div className="flex items-center gap-3 text-left">
-                <div className={`w-6 h-6 rounded-full flex items-center justify-center bg-white/60 font-bold text-xs shadow-sm`}>{strategy.days}d</div>
-                <div>
-                  <span className="block font-bold text-xs">{strategy.label}</span>
-                  <span className="block text-[9px] opacity-80 leading-tight">{strategy.desc}</span>
-                </div>
-              </div>
-              {selectedOption === strategy.days && <CheckCircle className="w-4 h-4 text-indigo-600 animate-in zoom-in" />}
-            </button>
-          ))}
+        {studyTitle && <p className="mt-1 break-words text-sm text-gray-700">{studyTitle}</p>}
+        <p className="mt-3 text-sm text-gray-700">As cinco datas serão salvas na Central de Revisões. Tente recuperar o conteúdo em cada sessão e use os erros para escolher o que revisar.</p>
+        <ol className="my-4 divide-y divide-gray-200">
+          {dates.map((timestamp, index) => <li key={timestamp} className="flex justify-between gap-3 py-2 text-sm">
+            <span>Em {REVIEW_INTERVALS[index]} {index === 0 ? 'dia' : 'dias'}</span>
+            <time dateTime={new Date(timestamp).toISOString()}>{new Date(timestamp).toLocaleDateString('pt-BR')}</time>
+          </li>)}
+        </ol>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={addToCalendar} onChange={event => setAddToCalendar(event.target.checked)} /> Abrir a primeira revisão no Google Agenda</label>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onClose} className="min-h-11 rounded-lg px-3 font-semibold">Cancelar</button>
+          <button type="button" onClick={() => { onSchedule(dates, addToCalendar); onClose(); }} className="min-h-11 rounded-lg bg-indigo-700 px-4 font-semibold text-white">Salvar série</button>
         </div>
-
-        {/* Footer Compacto */}
-        <div className="p-3 border-t border-gray-100 flex flex-col gap-2 bg-gray-50">
-          <div className="flex items-center justify-between px-1">
-            <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={addToCalendar}
-                onChange={(e) => setAddToCalendar(e.target.checked)}
-                className="w-3.5 h-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 transition-all"
-              />
-              Também abrir Google Agenda
-            </label>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <button onClick={onClose} className="px-3 py-1.5 text-gray-500 font-bold text-xs hover:bg-gray-100 rounded-lg transition-colors">Cancelar</button>
-            <button
-              onClick={handleConfirm}
-              disabled={selectedOption === null}
-              className="px-4 py-1.5 bg-indigo-600 text-white font-bold text-xs rounded-lg hover:bg-indigo-700 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-            >
-              Salvar <ChevronRight className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
   );
 };

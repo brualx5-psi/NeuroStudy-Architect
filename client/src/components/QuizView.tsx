@@ -1,5 +1,6 @@
+import { EvidenceQuote } from './EvidenceQuote';
 import React, { useState, useMemo } from 'react';
-import { QuizQuestion } from '../types';
+import { AttemptStatus, QuizPractice, QuizQuestion } from '../types';
 import { evaluateOpenAnswer, isUsageLimitError } from '../services/geminiService';
 import { CheckCircle, HelpCircle, FileText, RefreshCw, Trash, Mic, Settings, Play, GradCap, AlertTriangle, Eye, EyeOff, Bot, Target, Lightbulb, Activity } from './Icons';
 import { LimitReason } from '../services/usageLimits';
@@ -8,22 +9,34 @@ interface QuizViewProps {
   questions: QuizQuestion[];
   onGenerate: (config: { quantity: number, difficulty: 'easy' | 'medium' | 'hard' | 'mixed', distribution?: { mc: number, open: number } }) => void;
   onClear: () => void;
+  insufficient?: boolean;
+  maxQuestions?: number;
+  practice?: QuizPractice;
+  onPracticeChange: (update: (previous: QuizPractice) => QuizPractice) => void;
   onUsageLimit?: (reason: LimitReason) => void;
 }
 
-type AttemptStatus = 'correct' | 'partial' | 'wrong';
-type FirstAttemptResult = { status: AttemptStatus; answer: string };
-
-export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onClear, onUsageLimit }) => {
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [checkedState, setCheckedState] = useState<Record<string, boolean>>({});
-  const [firstAttemptResults, setFirstAttemptResults] = useState<Record<string, FirstAttemptResult>>({});
-  const [showExplanation, setShowExplanation] = useState<Record<string, boolean>>({});
-  const [revealedAnswers, setRevealedAnswers] = useState<Record<string, boolean>>({});
+export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onClear, onUsageLimit, practice, onPracticeChange, insufficient, maxQuestions }) => {
+  const usePracticeField = <K extends keyof QuizPractice>(key: K) => {
+    const value = (practice?.[key] ?? {}) as NonNullable<QuizPractice[K]>;
+    const update = (next: React.SetStateAction<NonNullable<QuizPractice[K]>>) => {
+      onPracticeChange(previous => ({
+        ...previous,
+        [key]: typeof next === 'function' ? next((previous[key] ?? {}) as NonNullable<QuizPractice[K]>) : next
+      }));
+    };
+    return [value, update] as const;
+  };
+  const [answers, setAnswers] = usePracticeField('answers');
+  const [checkedState, setCheckedState] = usePracticeField('checked');
+  const [firstAttemptResults, setFirstAttemptResults] = usePracticeField('firstAttempts');
+  const [showExplanation, setShowExplanation] = usePracticeField('explanations');
+  const [revealedAnswers, setRevealedAnswers] = usePracticeField('revealed');
+  const [evaluations, setEvaluations] = usePracticeField('evaluations');
   const [showResults, setShowResults] = useState(false);
 
   // Estados de Configuração
-  const [quantity, setQuantity] = useState(6);
+  const [quantity, setQuantity] = useState(() => Math.min(maxQuestions ?? 6, 6));
   const [distMode, setDistMode] = useState<'auto' | 'custom'>('auto');
   const [mcCount, setMcCount] = useState(3);
   const [openCount, setOpenCount] = useState(3);
@@ -34,20 +47,6 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
 
   // Estados de Avaliação AI
   const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
-  const [evaluations, setEvaluations] = useState<Record<string, { status: 'correct' | 'partial' | 'wrong', feedback: string }>>({});
-
-  const quizSignature = useMemo(() => questions.map(q => q.id).join('|'), [questions]);
-
-  React.useEffect(() => {
-    setAnswers({});
-    setCheckedState({});
-    setFirstAttemptResults({});
-    setShowExplanation({});
-    setRevealedAnswers({});
-    setEvaluations({});
-    setShowResults(false);
-  }, [quizSignature]);
-
   // Performance Analysis: resultado final usa SEMPRE a primeira tentativa.
   // Tentativas posteriores servem para treino e não alteram a nota final.
   const performanceStats = useMemo(() => {
@@ -88,7 +87,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
         if (firstResult.status === 'partial') partial++;
         if (firstResult.status === 'wrong') wrong++;
         const topicMatch = q.question.match(/(?:sobre|acerca de|relacionado a|conceito de)\s+(.+?)(?:\?|\.|\,|$)/i);
-        const topic = topicMatch?.[1] || q.question.slice(0, 50) + '...';
+        const topic = q.topic || topicMatch?.[1] || q.question.slice(0, 50) + '...';
         wrongTopics.push({
           question: q.question,
           topic,
@@ -162,7 +161,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
     if (!userAnswer) return;
     setEvaluatingId(q.id);
     try {
-      const result = await evaluateOpenAnswer(q.question, userAnswer, q.explanation || "Verifique a compreensão.");
+      const result = await evaluateOpenAnswer(q.question, userAnswer, String(q.correctAnswer), q.rubric);
       setEvaluations(prev => ({ ...prev, [q.id]: result }));
       recordFirstAttempt(q.id, result.status, userAnswer);
       setCheckedState(prev => ({ ...prev, [q.id]: true }));
@@ -216,6 +215,8 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
     return 'Hora de revisar o material. Não desista!';
   };
 
+  if (insufficient) return <p role="status" className="rounded-xl bg-white p-5 text-gray-800">A fonte não sustenta questões distintas com evidência. Adicione material ao estudo para gerar um quiz.</p>;
+
   if (!questions || questions.length === 0) {
     return (
       <div className="max-w-xl mx-auto bg-white p-8 rounded-xl shadow-sm border border-gray-200 text-center animate-fade-in">
@@ -226,7 +227,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
           <div>
             <label className="block text-sm font-bold text-gray-700 mb-2">Quantidade de Questões</label>
             <div className="flex gap-3 mb-3">
-              {[3, 6, 9, 12].map(n => (
+              {[...new Set([3, 6, 9, 12].map(n => Math.min(n, maxQuestions ?? 12)))].map(n => (
                 <button key={n} onClick={() => setQuantity(n)} className={`flex-1 py-3 px-3 rounded-lg border font-medium transition-all ${quantity === n ? 'bg-indigo-50 text-indigo-700 border-indigo-500 ring-1 ring-indigo-500' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
                   {n}
                 </button>
@@ -484,7 +485,9 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
               <span className={`text-xs px-2 py-1 rounded font-bold uppercase ${q.type === 'multiple_choice' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>{q.type === 'multiple_choice' ? 'Alternativa' : 'Dissertativa'}</span>
             </div>
             <div className="p-6">
-              <h3 className="text-lg font-bold text-gray-900 mb-6">{q.question}</h3>
+              <h3 className="text-lg font-bold text-gray-900 mb-4">{q.question}</h3>
+              {q.topic && <p className="mb-3 text-sm font-semibold text-indigo-900">Conceito · {q.topic}</p>}
+              {isChecked && (q.type === 'open' || isRevealed || isAnswerCorrect(q)) && <EvidenceQuote evidence={q.evidence} />}
 
               {q.type === 'multiple_choice' && q.options && (
                 <div className="space-y-3">
@@ -512,7 +515,7 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
                     return (
                       <button key={optIdx} onClick={() => !isChecked && handleSelectOption(q.id, optIdx)} className={btnClass} disabled={isChecked}>
                         <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-3"><span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold border ${isSelected || (isChecked && isSelected && isCorrectOption) ? 'border-transparent bg-current text-white' : 'border-gray-300 text-gray-400'}`}>{String.fromCharCode(65 + optIdx)}</span>{opt}</div>
+                          <div className="flex items-center gap-3"><span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold border ${isSelected || (isChecked && isSelected && isCorrectOption) ? 'border-indigo-800 bg-indigo-800 text-white' : 'border-gray-400 bg-white text-gray-800'}`}>{String.fromCharCode(65 + optIdx)}</span>{opt}</div>
                           {isChecked && isSelected && isCorrectOption && (<div className="flex items-center gap-2 text-green-700 font-bold text-sm"><CheckCircle className="w-5 h-5" /><span>Correta!</span></div>)}
                           {isChecked && isSelected && !isCorrectOption && (<div className="flex items-center gap-2 text-red-700 font-bold text-sm"><AlertTriangle className="w-5 h-5" /><span>Incorreta</span></div>)}
                         </div>
@@ -535,9 +538,11 @@ export const QuizView: React.FC<QuizViewProps> = ({ questions, onGenerate, onCle
                       {evaluation.status === 'wrong' && <AlertTriangle className="w-6 h-6 text-red-600 mt-1" />}
                       <div>
                         <h4 className={`font-bold ${evaluation.status === 'correct' ? 'text-green-800' : evaluation.status === 'partial' ? 'text-yellow-800' : 'text-red-800'}`}>
-                          {evaluation.status === 'correct' ? 'Excelente! Resposta Correta' : evaluation.status === 'partial' ? 'Quase lá! Resposta Parcial' : 'Resposta Incorreta'}
+                          {evaluation.status === 'correct' ? 'Resposta correta' : evaluation.status === 'partial' ? 'Resposta parcial' : 'Resposta Incorreta'}
                         </h4>
                         <p className="text-sm mt-1 text-gray-700">{evaluation.feedback}</p>
+                        {!!evaluation.strengths?.length && <p className="mt-1 text-sm"><strong>O que você acertou</strong> {evaluation.strengths.join(' · ')}</p>}
+                        {!!evaluation.missing?.length && <p className="mt-1 text-sm"><strong>O que faltou</strong> {evaluation.missing.join(' · ')}</p>}
                       </div>
                     </div>
                   )}

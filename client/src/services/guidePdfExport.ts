@@ -1,5 +1,7 @@
 import { PDFDocument, PDFPage, PDFFont, StandardFonts, rgb } from 'pdf-lib';
-import { StudyGuide, Checkpoint } from '../types';
+import { StudyGuide, Checkpoint, SourceEvidence } from '../types';
+
+const evidenceText = ({ source, locator, quote }: SourceEvidence) => [source, locator, '“' + quote + '”'].filter(Boolean).join(' · ');
 
 // A4 portrait points
 const PW = 595;
@@ -201,9 +203,10 @@ class PdfLayout {
     const titleLines = this.wrap(titleText, 10, innerW);
 
     const fields: Array<{ label: string; lines: string[] }> = [];
-    if (cp.timestamp || cp.sourceLocator) fields.push({ label: 'Momento/fonte', lines: this.wrap(cp.sourceLocator || cp.timestamp, 9, innerW - 4) });
+    if (cp.evidence) fields.push({ label: 'Trecho da fonte', lines: this.wrap(evidenceText(cp.evidence), 9, innerW - 4) });
+    else if (cp.timestamp || cp.sourceLocator) fields.push({ label: 'Momento/fonte', lines: this.wrap(cp.sourceLocator || cp.timestamp, 9, innerW - 4) });
     if (cp.lookFor) fields.push({ label: 'O que procurar', lines: this.wrap(cp.lookFor, 9, innerW - 4) });
-    if (cp.noteExactly) fields.push({ label: 'Escreva exatamente isso', lines: this.wrap(cp.noteExactly, 9, innerW - 4) });
+    if (cp.noteExactly) fields.push({ label: 'Resposta-modelo', lines: this.wrap(cp.noteExactly, 9, innerW - 4) });
     if (cp.drawExactly && cp.drawLabel !== 'none') fields.push({ label: 'Sugestão de desenho', lines: this.wrap(cp.drawExactly, 9, innerW - 4) });
     if (cp.question) fields.push({ label: 'Pergunta reflexiva', lines: this.wrap(cp.question, 9, innerW - 4) });
 
@@ -271,9 +274,10 @@ class PdfLayout {
     this.titleBlock();
 
     // Objetivo da Aula / Objetivo do Livro
-    const overview = g.overview || (g as any).summary || '';
+    const overview = g.objective || g.overview || '';
     const overviewLabel = g.bookChapters?.length ? 'Objetivo do Livro' : 'Objetivo da Aula';
     if (overview) this.card(overviewLabel, overview);
+    if (g.prerequisites?.length) this.card('Pré-requisitos', g.prerequisites.join(' · '));
 
     // Alinhamento com o Módulo
     if (g.moduleAlignment) this.card('Alinhamento com o Módulo', g.moduleAlignment);
@@ -286,6 +290,8 @@ class PdfLayout {
         this.gap(6);
         this.boldText(`${i + 1}. ${c.concept}`, 10, 4, C.heading);
         this.bodyText(c.definition, 10, 16);
+        if (c.evidence) this.bodyText(evidenceText(c.evidence), 9, 16, C.meta);
+        if (c.example) this.bodyText('Exemplo · complemento da IA — ' + c.example, 9, 16);
         if (c.tools?.feynman) {
           this.gap(2);
           this.pg.drawText('Feynman:', { x: MX + 16, y: this.curY, size: 8, font: this.bold, color: C.accent });
@@ -303,6 +309,8 @@ class PdfLayout {
         this.gap(6);
         this.boldText(`${i + 1}. ${c.concept}`, 10, 4, C.heading);
         this.bodyText(c.definition, 10, 16);
+        if (c.evidence) this.bodyText(evidenceText(c.evidence), 9, 16, C.meta);
+        if (c.example) this.bodyText('Exemplo · complemento da IA — ' + c.example, 9, 16);
       });
     }
 
@@ -327,6 +335,8 @@ class PdfLayout {
             this.ensure(24);
             this.boldText(`${ci + 1}. ${c.concept}`, 9, 12, C.heading);
             if (c.definition) this.bodyText(c.definition, 9, 20);
+            if (c.evidence) this.bodyText(evidenceText(c.evidence), 9, 20, C.meta);
+            if (c.example) this.bodyText('Exemplo · complemento da IA — ' + c.example, 9, 20);
           });
         }
 
@@ -348,6 +358,7 @@ class PdfLayout {
       this.sectionHeading('Checkpoints');
       g.checkpoints.forEach((cp, i) => this.checkpoint(cp, i));
     }
+    if (g.summary) this.card('Resumo final', g.summary);
 
     this.paintFooters();
     return this.pdfDoc.save();

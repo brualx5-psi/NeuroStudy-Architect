@@ -14,7 +14,7 @@ interface ProcessingStatusProps {
 const TIPS = [
   "🧠 Prática Intercalada (Interleaving): Misturar tipos de problemas melhora a identificação de padrões mais do que estudar em blocos repetitivos.",
   "🗣️ Efeito de Teste (Retrieval Practice): O esforço de tentar lembrar uma resposta fortalece as conexões neurais muito mais do que reler o texto.",
-  "🎨 Codificação Dupla: O cérebro processa informações visuais e verbais por canais diferentes. Usar ambos dobra a chance de retenção.",
+  "🎨 Codificação Dupla: Combine uma explicação com um desenho quando o visual ajudar a entender a ideia.",
   "❓ Elaboração Interrogativa: Perguntar 'Por que isso é verdade?' e buscar a resposta cria ganchos mentais profundos.",
   "💤 Consolidação do Sono: O sono REM processa memórias emocionais e complexas, enquanto o sono profundo consolida fatos declarativos.",
   "🍅 Atenção Focada: O cérebro humano só sustenta atenção plena por cerca de 20 a 25 minutos antes de precisar de um 'reset' (Pomodoro).",

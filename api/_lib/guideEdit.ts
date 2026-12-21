@@ -89,7 +89,7 @@ const FIELD_LABELS: Record<string, string> = {
   timestamp: 'Momento/fonte',
   sourceLocator: 'Referência da fonte',
   lookFor: 'O que procurar',
-  noteExactly: 'Escreva exatamente isso',
+  noteExactly: 'Resposta-modelo',
   drawExactly: 'Sugestão de desenho',
   question: 'Pergunta do checkpoint',
   content: 'Conteúdo do capítulo',

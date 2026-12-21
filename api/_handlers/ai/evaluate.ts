@@ -27,13 +27,14 @@ export default async function handler(req: any, res: any) {
     question: string;
     userAnswer: string;
     expectedAnswer: string;
+    rubric?: string[];
   }>(req);
 
   const { planName, isAdmin } = await getUserAccess(auth.userId);
   const month = getCurrentMonth();
   const usageRow = await ensureUsageRow(auth.userId, month, planName);
   const usageSnapshot = toUsageSnapshot(usageRow);
-  const textInput = `${body.question || ''}\n${body.userAnswer || ''}\n${body.expectedAnswer || ''}`;
+  const textInput = `${body.question || ''}\n${body.userAnswer || ''}\n${body.expectedAnswer || ''}\n${(Array.isArray(body.rubric) ? body.rubric : []).join('\n')}`;
 
   const check = canPerformAction(planName, usageSnapshot, [], 'chat', { textInput, isAdmin });
   if (!check.allowed) {
@@ -45,7 +46,8 @@ export default async function handler(req: any, res: any) {
       planName,
       body.question,
       body.userAnswer,
-      body.expectedAnswer
+      body.expectedAnswer,
+      body.rubric
     );
 
     await incrementUsage(auth.userId, month, planName, {

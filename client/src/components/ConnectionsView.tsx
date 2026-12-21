@@ -29,7 +29,9 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({ guide, onUpdat
     setFailed(false);
     setLoading(true);
     try {
-      const content = await generateTool('interdisciplinary', guide.title, JSON.stringify(guide.coreConcepts), domain);
+      const content = await generateTool('interdisciplinary', guide.title, guide.coreConcepts.map(concept =>
+        [concept.concept, concept.definition, concept.evidence?.quote, concept.evidence?.source].filter(Boolean).join(' · ')
+      ).join('\n'), domain);
 
       const currentTools = guide.tools || {};
       onUpdateGuide({
@@ -63,7 +65,8 @@ export const ConnectionsView: React.FC<ConnectionsViewProps> = ({ guide, onUpdat
         {guide.tools?.interdisciplinary ? (
           <div className="animate-in fade-in slide-in-from-bottom-4 space-y-6">
             <div className="prose prose-blue max-w-none bg-blue-50/50 p-6 rounded-2xl border border-blue-100 text-slate-700 leading-relaxed text-lg">
-              {guide.tools.interdisciplinary.split('\n').map((line, i) => (
+              <p className="mb-2 text-sm font-semibold text-indigo-900">Complemento da IA</p>
+              {guide.tools.interdisciplinary.split('\n').filter(line => !/ferramenta feynman|nossa lista|no contexto fornecido/i.test(line)).map((line, i) => (
                 <p key={i} className="mb-2">{line}</p>
               ))}
             </div>

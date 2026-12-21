@@ -1,3 +1,5 @@
+import { missionProgress } from './services/missionProgress';
+import { dateAfterDays, reviewSeries } from './services/reviewSchedule';
 import { Capacitor } from '@capacitor/core';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { InputType, ProcessingState, StudyGuide, StudySession, Folder, StudySource, StudyMode, SlideContent, PdfPageSelectionMetadata } from './types';
@@ -101,6 +103,9 @@ export function AppContent({ onReload }: { onReload: () => void }) {
 
     // ATUALIZADO: Adicionadas as abas 'map' e 'connections'
     const [activeTab, setActiveTab] = useState<'sources' | 'guide' | 'slides' | 'quiz' | 'flashcards' | 'map' | 'connections'>('sources');
+
+    const scrollArea = useRef<HTMLDivElement>(null);
+    useEffect(() => { scrollArea.current?.scrollTo({ top: 0, behavior: 'instant' }); }, [activeTab, activeStudyId]);
 
     const [draftTitle, setDraftTitle] = useState('');
     const [inputText, setInputText] = useState('');
@@ -411,6 +416,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     const activeStudy = studies.find(s => s.id === activeStudyId) || null;
     const isParetoStudy = activeStudy?.mode === StudyMode.PARETO;
 
+    const mission = activeStudy?.guide ? missionProgress(activeStudy) : null;
     const totalCheckpoints = activeStudy?.guide?.checkpoints?.length || 0;
     const completedCheckpoints = activeStudy?.guide?.checkpoints?.filter(c => c.completed).length || 0;
     const isGuideComplete = totalCheckpoints > 0 && totalCheckpoints === completedCheckpoints;
@@ -1115,10 +1121,11 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             return;
         }
         if (!activeStudy?.guide) return;
+        if (activeStudy.slides?.length && !window.confirm('Substituir o material já gerado?')) return;
         setProcessingState({ isLoading: true, error: null, step: 'slides' });
         try {
             const slides = await generateSlides(activeStudy.guide);
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, slides, updatedAt: Date.now() } : s);
+            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, slides: slides.length ? slides : s.slides ?? [], updatedAt: Date.now() } : s);
             setStudiesAndPersist(nextStudies, 'critical');
         } catch (err: any) {
             if (isUsageLimitError(err)) {
@@ -1141,8 +1148,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         }
         setProcessingState({ isLoading: true, error: null, step: 'quiz' });
         try {
-            const quiz = await generateQuiz(activeStudy.guide, activeStudy.mode || StudyMode.NORMAL, config);
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, quiz, updatedAt: Date.now() } : s);
+            const quiz = await generateQuiz({ ...activeStudy.guide, flashcards: activeStudy.flashcards ?? undefined }, activeStudy.mode || StudyMode.NORMAL, config);
+            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, quiz, quizPractice: undefined, updatedAt: Date.now() } : s);
             setStudiesAndPersist(nextStudies, 'critical');
         } catch (err: any) {
             if (isUsageLimitError(err)) {
@@ -1157,6 +1164,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     };
     const handleGenerateFlashcards = async () => {
         if (!activeStudy?.guide) return;
+        if (activeStudy.flashcards?.length && !window.confirm('Substituir o material já gerado?')) return;
         // ADMIN BYPASS
         const flashcardsCheck = canPerformAction(planName, usage, activeStudy.sources, 'flashcards', { textInput: JSON.stringify(activeStudy.guide), isAdmin });
         if (!flashcardsCheck.allowed) {
@@ -1165,8 +1173,8 @@ export function AppContent({ onReload }: { onReload: () => void }) {
         }
         setProcessingState({ isLoading: true, error: null, step: 'flashcards' });
         try {
-            const flashcards = await generateFlashcards(activeStudy.guide);
-            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, flashcards, updatedAt: Date.now() } : s);
+            const flashcards = await generateFlashcards({ ...activeStudy.guide, quiz: activeStudy.quiz ?? undefined });
+            const nextStudies = studiesRef.current.map(s => s.id === activeStudyId ? { ...s, flashcards: flashcards.length ? flashcards : s.flashcards ?? [], updatedAt: Date.now() } : s);
             setStudiesAndPersist(nextStudies, 'critical');
         } catch (err: any) {
             if (isUsageLimitError(err)) {
@@ -1179,7 +1187,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
             setProcessingState(prev => ({ ...prev, isLoading: false, step: 'idle' }));
         }
     };
-    const handleClearQuiz = () => { if (!activeStudyId) return; setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, quiz: null } : s)); };
+    const handleClearQuiz = () => { if (!activeStudyId) return; setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, quiz: null, quizPractice: undefined } : s)); };
     const handleStartSession = () => {
         if (!isOnboardingComplete) {
             setShowOnboarding(true);
@@ -1245,28 +1253,12 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     };
 
     const handleMarkReviewDone = (studyId: string) => {
-        setStudies(prev => prev.map(s => {
-            if (s.id === studyId) {
-                const currentStep = s.reviewStep || 0;
-                const nextStep = currentStep + 1;
-
-                let daysToAdd = 1;
-                if (nextStep === 1) daysToAdd = 7;
-                if (nextStep === 2) daysToAdd = 14;
-                if (nextStep >= 3) daysToAdd = 30;
-
-                const nextDate = new Date();
-                nextDate.setDate(nextDate.getDate() + daysToAdd);
-
-                return {
-                    ...s,
-                    nextReviewDate: nextDate.getTime(),
-                    reviewStep: nextStep,
-                    updatedAt: Date.now()
-                };
-            }
-            return s;
-        }));
+        const next = studiesRef.current.map(study => {
+            if (study.id !== studyId) return study;
+            const dates = (study.reviewDates ?? (study.nextReviewDate ? [study.nextReviewDate] : [])).slice(1);
+            return { ...study, reviewDates: dates, nextReviewDate: dates[0], updatedAt: Date.now() };
+        });
+        setStudiesAndPersist(next);
     };
 
     const openGoogleCalendar = (title: string, date: Date) => {
@@ -1302,25 +1294,26 @@ export function AppContent({ onReload }: { onReload: () => void }) {
     };
 
     const handleSnoozeReview = (studyId: string) => {
-        const nextDate = new Date();
-        nextDate.setDate(nextDate.getDate() + 1);
-        setStudies(prev => prev.map(s => s.id === studyId ? { ...s, nextReviewDate: nextDate.getTime(), updatedAt: Date.now() } : s));
+        const tomorrow = dateAfterDays(1);
+        const next = studiesRef.current.map(study => {
+            if (study.id !== studyId) return study;
+            const dates = [tomorrow, ...(study.reviewDates ?? []).slice(1)].sort((a, b) => a - b);
+            return { ...study, nextReviewDate: dates[0], reviewDates: dates, updatedAt: Date.now() };
+        });
+        setStudiesAndPersist(next);
     };
 
     const handleDeleteReview = (studyId: string) => {
-        setStudies(prev => prev.map(s => s.id === studyId ? { ...s, nextReviewDate: undefined, updatedAt: Date.now() } : s));
+        setStudiesAndPersist(studiesRef.current.map(study => study.id === studyId
+            ? { ...study, nextReviewDate: undefined, reviewDates: [], updatedAt: Date.now() } : study));
     };
 
-    const handleScheduleReview = (timestamp: number, openCalendar: boolean = false) => {
-        if (activeStudyId) {
-            setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, nextReviewDate: timestamp, reviewStep: s.reviewStep || 0, updatedAt: Date.now() } : s));
-            void ensureReviewReminderNotification();
-
-            if (openCalendar) {
-                const study = studies.find(s => s.id === activeStudyId);
-                if (study) openGoogleCalendar(getReviewDisplayTitle(study), new Date(timestamp));
-            }
-        }
+    const handleScheduleReview = (dates: number[], openCalendar = false) => {
+        if (!activeStudy || !dates.length) return;
+        setStudiesAndPersist(studiesRef.current.map(study => study.id === activeStudy.id
+            ? { ...study, nextReviewDate: dates[0], reviewDates: dates, updatedAt: Date.now() } : study));
+        void ensureReviewReminderNotification();
+        if (openCalendar) openGoogleCalendar(getReviewDisplayTitle(activeStudy), new Date(dates[0]));
     };
 
     if (effectiveView === 'landing') {
@@ -1443,17 +1436,26 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             className="min-h-10 w-full rounded border border-teal-600 bg-transparent px-2 text-lg font-bold" />
                                     ) : (
                                         <h1 className="text-base font-bold leading-snug sm:text-xl">
-                                            <button type="button" className="flex min-h-8 items-start gap-2 rounded text-left [overflow-wrap:anywhere]"
+                                            <button type="button" className="flex min-h-8 max-w-full items-start gap-2 rounded text-left"
+                                                title={studyTitle(activeStudy)}
                                                 onClick={() => { setEditTitleInput(studyTitle(activeStudy)); setIsEditingTitle(true); }}>
-                                                <span>{studyTitle(activeStudy)}</span><Edit aria-label="Renomear" className="mt-1 h-4 w-4 shrink-0 text-teal-700 dark:text-teal-300" />
+                                                <span className="min-w-0 truncate">{studyTitle(activeStudy)}</span><Edit aria-label="Renomear" className="mt-1 h-4 w-4 shrink-0 text-teal-700 dark:text-teal-300" />
                                             </button>
                                         </h1>
                                     )}
-                                    <p className="text-xs text-stone-600 dark:text-stone-300">{studyModeLabel(activeStudy)} · {new Date(activeStudy.updatedAt).toLocaleDateString('pt-BR')}</p>
+                                    <p className="text-xs text-stone-600 dark:text-stone-300">{studyModeLabel(activeStudy)} · {new Date(activeStudy.createdAt || activeStudy.updatedAt).toLocaleDateString('pt-BR')}</p>
                                 </>
                             ) : <h1 className="pt-2 text-lg font-bold">Biblioteca</h1>}
                         </div>
                         <div className="relative flex shrink-0 items-center gap-1">
+                <ChatWidget
+                    studyId={activeStudy?.id}
+                    studyGuide={activeStudy?.guide || null}
+                    sources={activeStudy?.sources || []}
+                    onUsageLimit={openUsageLimitModal}
+                    onApplyGuideEdit={activeStudy ? (updatedGuide) => updateStudyGuide(activeStudy.id, updatedGuide) : undefined}
+                />
+
                             <button type="button" aria-label="Central de revisões" aria-expanded={showNotifications}
                                 className="relative grid h-11 w-11 place-items-center rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800"
                                 onClick={() => { setShowNotifications(!showNotifications); setHeaderActionsOpen(false); }}>
@@ -1489,7 +1491,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                 </header>
                 {saveErrorBanner}
 
-                <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-900 p-4 md:p-8 scroll-smooth">
+                <div ref={scrollArea} className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-900 px-4 pb-24 md:px-8">
 
                     {processingState.error && <ActionError message={processingState.error}
                         onRetry={processingState.retry}
@@ -1616,7 +1618,7 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                 </div>
                             ) : (
                                 <div className="max-w-5xl mx-auto space-y-6">
-                                    <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
+                                    <div className="sticky top-0 z-10 flex gap-2 overflow-x-auto bg-slate-50 py-2 scrollbar-thin dark:bg-slate-900" role="navigation" aria-label="Abas do estudo">
                                         <button onClick={() => setActiveTab('sources')} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'sources' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700'}`}><UploadCloud className="w-4 h-4" /> Fontes</button>
                                         <button onClick={() => setActiveTab('guide')} disabled={!activeStudy.guide} className={`min-h-11 px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'guide' ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100' : 'text-gray-500 hover:bg-white hover:text-gray-700 disabled:opacity-50'}`}><FileText className="w-4 h-4" /> Roteiro</button>
                                         {!isParetoStudy && (
@@ -1631,6 +1633,18 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                         )}
                                     </div>
 
+                                    {mission && (mission.total > 0 || !!activeStudy.slides?.length) && (
+                                        <section aria-label="Progresso da Missão" className="rounded-xl border border-indigo-200 bg-white p-3 text-sm text-indigo-950">
+                                            <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
+                                                <span>Progresso da Missão</span>{mission.total > 0 && <span>{mission.percent}% · {mission.done}/{mission.total}</span>}
+                                            </div>
+                                            {mission.total > 0 && <>
+                                                <progress className="mt-1 w-full accent-indigo-700" aria-label="Atividades praticadas" value={mission.done} max={mission.total} />
+                                                <p>{mission.checkpointsDone}/{mission.checkpoints} checkpoints · {mission.quizDone}/{mission.questions} questões · {mission.cardsDone}/{mission.cards} cartões</p>
+                                            </>}
+                                            {!!activeStudy.slides?.length && <p className="mt-1">Slides prontos para consulta</p>}
+                                        </section>
+                                    )}
                                     <div className="animate-in fade-in slide-in-from-bottom-4 duration-300">
                                         {!activeStudy.guide && <p className="mb-4 text-sm text-stone-700 dark:text-stone-300">Gere o roteiro na aba Fontes para liberar as atividades.</p>}
                                     {activeTab === 'sources' && (
@@ -1753,7 +1767,19 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                         {activeTab === 'guide' && !processingState.isLoading && activeStudy.guide && (
                                             <ResultsView
                                                 guide={activeStudy.guide}
-                                                onReset={() => setActiveTab('sources')}
+                                                onReset={handleGenerateGuide}
+                                                hasQuiz={Boolean(activeStudy.quiz?.length)}
+                                                hasFlashcards={Boolean(activeStudy.flashcards?.length)}
+                                                onCheckpointChange={(id, patch, schedule) => {
+                                                    const next = studiesRef.current.map(study => {
+                                                        if (study.id !== activeStudy.id || !study.guide) return study;
+                                                        const checkpoints = study.guide.checkpoints?.map(item => item.id === id ? { ...item, ...patch } : item);
+                                                        const dates = schedule && !study.nextReviewDate ? reviewSeries() : study.reviewDates;
+                                                        return { ...study, guide: { ...study.guide, checkpoints }, reviewDates: dates, nextReviewDate: dates?.[0] ?? study.nextReviewDate, updatedAt: Date.now() };
+                                                    });
+                                                    if (patch.answer !== undefined) setStudies(next);
+                                                    else setStudiesAndPersist(next);
+                                                }}
                                                 onGenerateQuiz={() => setActiveTab('quiz')}
                                                 onGoToFlashcards={() => setActiveTab('flashcards')}
                                                 onUpdateGuide={(g) => updateStudyGuide(activeStudy.id, g)}
@@ -1767,9 +1793,15 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                                             />
                                         )}
 
-                                        {activeTab === 'slides' && !processingState.isLoading && (<div className="space-y-6">{activeStudy.slides ? (<SlidesView slides={activeStudy.slides} onUpdateSlides={(newSlides) => setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, slides: newSlides } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Monitor className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Slides de Aula</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Transforme o roteiro em uma apresentação estruturada.</p><button onClick={handleGenerateSlides} className="bg-indigo-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-indigo-700 transition-colors">Gerar Slides com IA</button></div>)}</div>)}
-                                        {activeTab === 'quiz' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.quiz || activeStudy.guide) ? (<QuizView questions={activeStudy.quiz || []} onGenerate={handleGenerateQuiz} onClear={handleClearQuiz} onUsageLimit={openUsageLimitModal} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><CheckCircle className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Quiz de Recuperação Ativa</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Teste seu conhecimento para fortalecer as conexões neurais.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
-                                        {activeTab === 'flashcards' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.flashcards || activeStudy.guide) ? (<FlashcardsView cards={activeStudy.flashcards || []} onGenerate={handleGenerateFlashcards} onUpdateCards={(updatedCards) => setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, flashcards: updatedCards } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Layers className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Flashcards</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Pratique a recuperação ativa com cartões.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
+                                        {activeTab === 'slides' && !processingState.isLoading && (<div className="space-y-6">{activeStudy.guide?.sourceBudget?.slides === 0 || activeStudy.slides?.length === 0 ? (<p className="rounded-xl bg-white p-5 text-gray-800">A fonte não sustenta slides distintos. Adicione material ao estudo.</p>) : activeStudy.slides ? (<SlidesView key={activeStudy.id} slides={activeStudy.slides} onRegenerate={handleGenerateSlides} onUpdateSlides={(newSlides) => setStudies(prev => prev.map(s => s.id === activeStudyId ? { ...s, slides: newSlides } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Monitor className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Slides de Aula</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Transforme o roteiro em uma apresentação estruturada.</p><button onClick={handleGenerateSlides} className="bg-indigo-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-indigo-700 transition-colors">Gerar Slides com IA</button></div>)}</div>)}
+                                        {activeTab === 'quiz' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.quiz || activeStudy.guide) ? (<QuizView key={activeStudy.id} questions={activeStudy.quiz || []} maxQuestions={activeStudy.guide?.sourceBudget?.quiz}
+                                            insufficient={activeStudy.guide?.sourceBudget?.quiz === 0 || activeStudy.quiz?.length === 0}
+                                            practice={activeStudy.quizPractice} onPracticeChange={update => {
+                                               const ids = activeStudy.quiz?.map(q => q.id).join('|');
+                                               setStudies(prev => prev.map(study => study.id === activeStudy.id && study.quiz?.map(q => q.id).join('|') === ids
+                                                   ? { ...study, quizPractice: update(study.quizPractice ?? {}), updatedAt: Date.now() } : study));
+                                            }} onGenerate={handleGenerateQuiz} onClear={handleClearQuiz} onUsageLimit={openUsageLimitModal} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><CheckCircle className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Quiz de Recuperação Ativa</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Teste seu conhecimento para fortalecer as conexões neurais.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
+                                        {activeTab === 'flashcards' && !processingState.isLoading && (<div className="space-y-6">{(activeStudy.flashcards || activeStudy.guide) ? (<FlashcardsView key={activeStudy.id} cards={activeStudy.flashcards || []} insufficient={activeStudy.guide?.sourceBudget?.flashcards === 0 || activeStudy.flashcards?.length === 0} onGenerate={handleGenerateFlashcards} onUpdateCards={updatedCards => setStudiesAndPersist(studiesRef.current.map(s => s.id === activeStudy.id ? { ...s, flashcards: updatedCards, updatedAt: Date.now() } : s))} />) : (<div className="text-center py-20 bg-white rounded-xl border border-gray-200 border-dashed"><Layers className="w-16 h-16 text-gray-300 mx-auto mb-4" /><h3 className="text-xl font-bold text-gray-700 mb-2">Flashcards</h3><p className="text-gray-500 mb-6 max-w-md mx-auto">Pratique a recuperação ativa com cartões.</p><div className="inline-flex items-center gap-2 bg-yellow-50 text-yellow-800 px-4 py-2 rounded-lg text-sm font-bold border border-yellow-200"><Lock className="w-4 h-4" /> Gere o Roteiro primeiro</div></div>)}</div>)}
 
                                         {/* NOVAS VIEWS MAP E CONNECTIONS */}
                                         {activeTab === 'map' && !processingState.isLoading && activeStudy.guide && (
@@ -1823,13 +1855,6 @@ export function AppContent({ onReload }: { onReload: () => void }) {
                         soundEnabled={settings.notifications.soundEnabled}
                     />
                 )}
-                <ChatWidget
-                    studyId={activeStudy?.id}
-                    studyGuide={activeStudy?.guide || null}
-                    sources={activeStudy?.sources || []}
-                    onUsageLimit={openUsageLimitModal}
-                    onApplyGuideEdit={activeStudy ? (updatedGuide) => updateStudyGuide(activeStudy.id, updatedGuide) : undefined}
-                />
                 {showMethodologyModal && (
                     <MethodologyModal
                         onClose={() => setShowMethodologyModal(false)}

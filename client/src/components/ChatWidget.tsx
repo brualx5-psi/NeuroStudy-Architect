@@ -269,10 +269,10 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({ studyId, studyGuide, sou
     ));
   };
 
-  if (!isOpen) return (<button onClick={() => setIsOpen(true)} className="fixed bottom-32 md:bottom-6 right-6 w-14 h-14 bg-indigo-600 text-white rounded-full shadow-lg hover:bg-indigo-700 transition-all flex items-center justify-center z-50 print:hidden animate-bounce-subtle" title="Falar com Professor Virtual"><MessageCircle className="w-8 h-8" /></button>);
+  if (!isOpen) return (<button onClick={() => setIsOpen(true)} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-indigo-700 text-white hover:bg-indigo-800 print:hidden" aria-label="Abrir Professor Virtual" title="Falar com Professor Virtual"><MessageCircle className="w-5 h-5" /></button>);
 
   return (
-    <div className="fixed bottom-32 md:bottom-6 right-3 sm:right-6 w-96 max-w-[calc(100vw-1.5rem)] h-[600px] max-h-[50vh] md:max-h-[85vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col z-50 overflow-hidden font-sans print:hidden animate-in slide-in-from-bottom-10 fade-in duration-300">
+    <div className="fixed top-20 right-3 sm:right-6 w-96 max-w-[calc(100vw-1.5rem)] h-[600px] max-h-[50vh] md:max-h-[85vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col z-50 overflow-hidden font-sans print:hidden animate-in slide-in-from-bottom-10 fade-in duration-300">
       <div className={`p-4 flex justify-between items-center text-white shrink-0 transition-colors ${isEditMode ? 'bg-amber-600' : 'bg-indigo-600'}`}>
         <div className="flex items-center gap-2"><div className="bg-white/20 p-1.5 rounded-full"><Bot className="w-5 h-5" /></div><div><h3 className="font-bold text-sm">Professor Virtual</h3><p className={`text-xs ${isEditMode ? 'text-amber-100' : 'text-indigo-200'}`}>{isEditMode ? 'Editando o roteiro (com aprovação)' : 'Socrático & Ativo'}</p></div></div>
         <div className="flex items-center gap-1">

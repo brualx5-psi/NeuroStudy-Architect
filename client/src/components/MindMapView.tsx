@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import ReactFlow, {
   Background,
   Controls,
@@ -7,6 +7,8 @@ import ReactFlow, {
   Edge,
   useNodesState,
   useEdgesState,
+  useNodesInitialized,
+  useReactFlow,
   ConnectionLineType
 } from 'reactflow';
 import 'reactflow/dist/style.css';
@@ -31,6 +33,8 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
   const [loading, setLoading] = useState(false);
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+  const { fitView } = useReactFlow();
+  const measured = useNodesInitialized();
   const [imageLoaded, setImageLoaded] = useState(false);
 
   // Inicializa grafo se houver código
@@ -40,6 +44,9 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
       const { nodes: layoutedNodes, edges: layoutedEdges } = getLayoutedElements(initialNodes, initialEdges);
       setNodes(layoutedNodes);
       setEdges(layoutedEdges);
+    } else {
+      setNodes([]);
+      setEdges([]);
     }
   }, [guide.diagramCode]);
 
@@ -53,7 +60,7 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
       const description = JSON.stringify({
         subject: guide.subject,
         concepts,
-        overview
+        overview: [overview, ...guide.coreConcepts.map(c => c.definition)].join(' · ').slice(0, 1100)
       });
 
       // Backend retorna { code, url }
@@ -74,10 +81,11 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
     }
   };
 
-  const onInit = useCallback((reactFlowInstance: any) => {
-    // Fit view on init
-    setTimeout(() => reactFlowInstance.fitView({ padding: 0.2 }), 50);
-  }, []);
+  useEffect(() => {
+    if (!measured || !guide.diagramCode) return;
+    const frame = requestAnimationFrame(() => fitView({ padding: 0.2, minZoom: 0.025, maxZoom: 1 }));
+    return () => cancelAnimationFrame(frame);
+  }, [guide.diagramCode, measured, fitView]);
 
   const handleDownloadImage = async () => {
     // Se estiver usando modo interativo, idealmente usaríamos html-to-image
@@ -111,10 +119,10 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
   const showEmpty = !showInteractive && !showStatic;
 
   return (
-    <div className="h-full flex flex-col items-center justify-center p-4 md:p-8 bg-gradient-to-br from-slate-50 to-purple-50/30 overflow-hidden">
+    <div className="w-full min-w-0">
       <div className="w-full h-full max-w-[1600px] bg-white rounded-2xl shadow-lg border border-gray-200 flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-gray-100 bg-white z-10">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-white p-3 sm:p-4">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-gradient-to-br from-purple-500 to-indigo-600 text-white rounded-xl shadow-lg shadow-purple-200">
               <Zap className="w-6 h-6" />
@@ -131,7 +139,7 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
               className="px-4 py-2 bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 rounded-lg text-sm font-bold transition-all flex items-center gap-2 disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              {loading ? 'Gerando...' : 'Regerar'}
+              {loading ? 'Gerando…' : showInteractive || showStatic ? 'Regerar mapa' : 'Gerar mapa'}
             </button>
             {(showInteractive || showStatic) && (
               <button
@@ -146,7 +154,7 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
         </div>
 
         {/* Content Area */}
-        <div className="flex-1 relative bg-slate-50 overflow-hidden">
+        <div className="relative h-[min(56dvh,37rem)] min-h-56 bg-slate-50 overflow-hidden">
 
           {showInteractive && (
             <div className="absolute inset-0 z-0">
@@ -158,9 +166,8 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
                 nodeTypes={nodeTypes}
                 connectionLineType={ConnectionLineType.SmoothStep}
                 fitView
-                onInit={onInit}
                 attributionPosition="bottom-right"
-                minZoom={0.1}
+                minZoom={0.025}
               >
                 <Background color="#e2e8f0" gap={20} size={1} />
                 <Controls showInteractive={false} className="bg-white border border-gray-200 shadow-md rounded-lg p-1" />
@@ -184,25 +191,8 @@ const MindMapContent: React.FC<MindMapViewProps> = ({ guide, onUpdateGuide, onUs
           )}
 
           {showEmpty && !loading && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-8 bg-white/50 backdrop-blur-sm z-10">
-              <div className="relative inline-block mb-6">
-                <div className="absolute inset-0 bg-gradient-to-r from-purple-400 to-indigo-400 rounded-full blur-xl opacity-30 animate-pulse"></div>
-                <Zap className="w-20 h-20 text-purple-400 relative" />
-              </div>
-              <h3 className="text-xl font-bold text-gray-800 mb-3">
-                Visualize as Conexões
-              </h3>
-              <p className="text-gray-600 mb-8 leading-relaxed max-w-md">
-                Gere um mapa mental interativo com cores vibrantes e foco visual para facilitar a memorização.
-              </p>
-              <button
-                onClick={handleGenerate}
-                disabled={loading}
-                className="px-8 py-4 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-xl font-bold hover:shadow-2xl hover:shadow-purple-300 transition-all shadow-lg shadow-purple-200 flex items-center gap-3 group"
-              >
-                <PenTool className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                Gerar Mapa Mental
-              </button>
+            <div className="absolute inset-0 grid place-items-center overflow-y-auto p-4 text-center text-gray-700">
+              Use o mapa para visualizar como as ideias do roteiro se relacionam.
             </div>
           )}
 

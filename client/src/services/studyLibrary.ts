@@ -58,7 +58,7 @@ export function withoutFolder({ studies, folders }: StudySnapshot, id: string) {
 function newVersion(study: StudySession, suffix: string, sources: StudySource[], guide: StudyGuide | null) {
   const now = Date.now();
   return { ...study, id: crypto.randomUUID(), title: study.title + suffix, sources,
-    guide, quiz: null, slides: null, flashcards: null, reviewStep: 0, nextReviewDate: undefined,
+    guide, quiz: null, quizPractice: undefined, slides: null, flashcards: null, reviewStep: 0, nextReviewDate: undefined, reviewDates: undefined,
     createdAt: now, updatedAt: now };
 }
 

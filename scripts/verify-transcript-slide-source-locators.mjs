@@ -47,7 +47,9 @@ const requiredClient = [
   'pages.push(`[Página ${pageLabel}]\\n${pageText}`)',
   'Momento/fonte',
   'Referência:',
-  "pushKeyValue(lines, 'Referência da fonte', checkpoint.sourceLocator)",
+  "pushKeyValue(lines, 'Referência da fonte', evidence ?",
+  ': checkpoint.sourceLocator);',
+  "label: 'Trecho da fonte'",
   "label: 'Momento/fonte'"
 ];
 const clientBundle = [clientTypes, textExtraction, resultsView, markdownExport, pdfExport].join('\n');

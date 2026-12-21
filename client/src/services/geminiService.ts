@@ -1,5 +1,5 @@
 import { PublicRequestError, requestError } from './requestError';
-import { ChatMessage, StudyGuide, SlideContent as Slide, QuizQuestion, Flashcard, StudyMode, StudySource, InputType } from '../types';
+import { ChatMessage, StudyGuide, SlideContent as Slide, QuizQuestion, OpenEvaluation, Flashcard, StudyMode, StudySource, InputType } from '../types';
 import { supabase } from './supabase';
 
 export class UsageLimitError extends Error {
@@ -224,7 +224,7 @@ export const generateSlides = async (guide: StudyGuide): Promise<Slide[]> => {
 export const generateQuiz = async (
   guide: StudyGuide,
   _mode: StudyMode,
-  config?: { quantity: number; distribution?: { mc: number; open: number } }
+  config?: { quantity: number; difficulty?: 'easy' | 'medium' | 'hard' | 'mixed'; distribution?: { mc: number; open: number } }
 ): Promise<QuizQuestion[]> => {
   const response = await postJson<{ quiz: QuizQuestion[] }>('/api/ai?action=quiz', {
     guide,
@@ -236,14 +236,16 @@ export const generateQuiz = async (
 export const evaluateOpenAnswer = async (
   question: string,
   userAnswer: string,
-  expectedAnswer: string
-): Promise<{ status: 'correct' | 'partial' | 'wrong'; feedback: string }> => {
-  const response = await postJson<{ result: { status: 'correct' | 'partial' | 'wrong'; feedback: string } }>(
+  expectedAnswer: string,
+  rubric?: string[]
+): Promise<OpenEvaluation> => {
+  const response = await postJson<{ result: OpenEvaluation }>(
     '/api/ai?action=evaluate',
     {
       question,
       userAnswer,
-      expectedAnswer
+      expectedAnswer,
+      rubric
     }
   );
   return response.result;

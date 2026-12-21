@@ -1,3 +1,4 @@
+import { dateAfterDays, REVIEW_INTERVALS } from '../services/reviewSchedule';
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { Flashcard, FlashcardDifficulty } from '../types';
@@ -6,6 +7,7 @@ import { Layers, ChevronRight, RefreshCw, Sparkles, Check, Target, Filter } from
 interface FlashcardsViewProps {
   cards: Flashcard[];
   onGenerate: () => void;
+  insufficient?: boolean;
   onUpdateCards?: (cards: Flashcard[]) => void;
 }
 
@@ -18,12 +20,12 @@ const DIFFICULTY_CONFIG = {
   unrated: { label: 'Não Avaliado', color: 'gray', emoji: '⚪', bgClass: 'from-gray-400 to-gray-500' }
 };
 
-export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCards, onGenerate, onUpdateCards }) => {
+export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCards, onGenerate, onUpdateCards, insufficient }) => {
   // Ensure all cards have IDs
   const [cards, setCards] = useState<Flashcard[]>(() =>
     initialCards.map((card, idx) => ({
       ...card,
-      id: card.id || `fc-${Date.now()}-${idx}`,
+      id: card.id || `fc-${idx}`,
       difficulty: card.difficulty || 'unrated'
     }))
   );
@@ -32,17 +34,15 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
   const [isFlipped, setIsFlipped] = useState(false);
   const [filter, setFilter] = useState<FilterType>('all');
   const [showFilters, setShowFilters] = useState(false);
+  const [editing, setEditing] = useState<Flashcard | null>(null);
 
   // Sync with parent when initialCards change
   useEffect(() => {
-    if (initialCards.length !== cards.length) {
-      setCards(initialCards.map((card, idx) => ({
-        ...card,
-        id: card.id || `fc-${Date.now()}-${idx}`,
-        difficulty: card.difficulty || 'unrated'
-      })));
-      setCurrentIndex(0);
-    }
+    setCards(initialCards.map((card, idx) => ({
+      ...card,
+      id: card.id || `fc-${idx}`,
+      difficulty: card.difficulty || 'unrated'
+    })));
   }, [initialCards]);
 
   // Filtered cards based on current filter
@@ -65,6 +65,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
   // Keyboard navigation
   useEffect(() => {
     const handleKeyboard = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('button, input, textarea, select, [contenteditable], [tabindex="0"]')) return;
       if (e.key === 'ArrowRight') handleNext();
       if (e.key === 'ArrowLeft') handlePrev();
       if (e.key === ' ') { e.preventDefault(); setIsFlipped(!isFlipped); }
@@ -77,45 +78,47 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
   }, [currentIndex, isFlipped, filteredCards]);
 
   const handleRate = (difficulty: FlashcardDifficulty) => {
-    const currentCard = filteredCards[currentIndex];
+    const currentCard = filteredCards[Math.min(currentIndex, filteredCards.length - 1)];
     if (!currentCard) return;
 
-    const updatedCards = cards.map(c =>
-      c.id === currentCard.id
-        ? { ...c, difficulty, lastReviewedAt: Date.now() }
-        : c
-    );
+    const now = Date.now();
+    const interval = { hard: REVIEW_INTERVALS[0], medium: REVIEW_INTERVALS[1], easy: REVIEW_INTERVALS[2], unrated: REVIEW_INTERVALS[0] }[difficulty];
+    const updatedCards = cards.map(c => c.id === currentCard.id
+      ? { ...c, difficulty, lastReviewedAt: now, nextReviewAt: dateAfterDays(interval, now) }
+      : c);
     setCards(updatedCards);
     onUpdateCards?.(updatedCards);
-
-    // Auto-advance after rating
-    setTimeout(() => {
-      setIsFlipped(false);
-      setTimeout(() => {
-        if (currentIndex < filteredCards.length - 1) {
-          setCurrentIndex(currentIndex + 1);
-        } else if (filteredCards.length > 1) {
-          setCurrentIndex(0);
-        }
-      }, 200);
-    }, 300);
-  };
-
-  const handleNext = () => {
-    if (filteredCards.length === 0) return;
     setIsFlipped(false);
-    setTimeout(() => {
-      setCurrentIndex(currentIndex < filteredCards.length - 1 ? currentIndex + 1 : 0);
-    }, 200);
+    const nextLength = filter === 'all' ? updatedCards.length : updatedCards.filter(item => item.difficulty === filter).length;
+    const staysInFilter = filter === 'all' || filter === difficulty;
+    setCurrentIndex(nextLength ? (currentIndex + Number(staysInFilter)) % nextLength : 0);
   };
 
-  const handlePrev = () => {
-    if (filteredCards.length === 0) return;
+  const navigate = (direction: number) => {
+    if (!filteredCards.length) return;
     setIsFlipped(false);
-    setTimeout(() => {
-      setCurrentIndex(currentIndex > 0 ? currentIndex - 1 : filteredCards.length - 1);
-    }, 200);
+    setCurrentIndex((Math.min(currentIndex, filteredCards.length - 1) + direction + filteredCards.length) % filteredCards.length);
   };
+  const handlePrev = () => navigate(-1);
+  const handleNext = () => navigate(1);
+
+  const exportDeck = (format: 'csv' | 'tsv') => {
+    const csv = (value: string) => '"' + (/^\s*[=+@-]/.test(value) ? "'" + value : value).replace(/"/g, '""') + '"';
+    const anki = (value: string) => value.replace(/[\t\r\n]+/g, ' ');
+    const body = format === 'csv'
+      ? 'Frente,Verso,Próxima revisão\r\n' + cards.map(item => [
+        item.front, item.back, item.nextReviewAt ? new Date(item.nextReviewAt).toLocaleDateString('pt-BR') : ''
+      ].map(csv).join(',')).join('\r\n')
+      : cards.map(item => [item.front, item.back].map(anki).join('\t')).join('\n');
+    const url = URL.createObjectURL(new Blob([body], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'flashcards-neurostudy.' + format;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  if (insufficient) return <p role="status" className="rounded-xl bg-white p-5 text-gray-800">A fonte não sustenta cartões distintos. Adicione material ao estudo para montar o baralho.</p>;
 
   // Empty state
   if (!cards || cards.length === 0) {
@@ -127,7 +130,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
         </div>
         <h3 className="text-2xl font-bold text-gray-800 mb-3">Flashcards de Memorização</h3>
         <p className="text-gray-600 mb-8 max-w-md leading-relaxed">
-          Pratique recuperação ativa com cartões otimizados para Spaced Repetition. Perfeito para fixar conceitos-chave.
+          Pratique a recuperação ativa com perguntas curtas e revise os cartões em outros dias.
         </p>
         <button
           onClick={onGenerate}
@@ -167,7 +170,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
     );
   }
 
-  const card = filteredCards[currentIndex];
+  const card = filteredCards[Math.min(currentIndex, filteredCards.length - 1)];
   const progress = ((currentIndex + 1) / filteredCards.length) * 100;
 
   return (
@@ -187,7 +190,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
         <div className="flex items-center justify-between mb-2">
           <span className="text-sm font-bold text-emerald-700 flex items-center gap-2">
             <Target className="w-4 h-4" />
-            Meta: Todos em Fácil
+            Cartões lembrados
           </span>
           <span className="text-lg font-bold text-emerald-600">{stats.easyPercent}%</span>
         </div>
@@ -198,7 +201,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
           />
         </div>
         <p className="text-xs text-emerald-600 mt-2">
-          {stats.easy} de {stats.total} cartões dominados
+          {stats.easy} de {stats.total} cartões avaliados como lembrados
           {stats.easyPercent === 100 && ' 🎉 Parabéns!'}
         </p>
       </div>
@@ -211,91 +214,83 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({ cards: initialCa
         />
       </div>
 
-      {/* Card with 3D flip */}
-      <div
-        className="relative w-full aspect-[3/2] cursor-pointer group [perspective:1500px]"
-        onClick={() => setIsFlipped(!isFlipped)}
-      >
-        <div className={`relative w-full h-full duration-700 [transform-style:preserve-3d] transition-transform ${isFlipped ? '[transform:rotateY(180deg)]' : ''}`}>
-          {/* Front */}
-          <div className="absolute inset-0 [backface-visibility:hidden] bg-gradient-to-br from-white via-white to-indigo-50 rounded-3xl shadow-2xl border border-indigo-100 flex flex-col items-center justify-center p-10 text-center hover:shadow-indigo-200 transition-all overflow-y-auto">
-            <span className="absolute top-6 left-6 text-xs font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-2">
-              <div className="w-2 h-2 bg-indigo-400 rounded-full animate-pulse"></div>
-              Frente
-            </span>
-            {/* Difficulty badge */}
-            {card.difficulty && card.difficulty !== 'unrated' && (
-              <span className={`absolute top-6 right-6 text-xs font-bold px-2 py-1 rounded-full bg-${DIFFICULTY_CONFIG[card.difficulty].color}-100 text-${DIFFICULTY_CONFIG[card.difficulty].color}-700`}>
-                {DIFFICULTY_CONFIG[card.difficulty].emoji} {DIFFICULTY_CONFIG[card.difficulty].label}
-              </span>
-            )}
-            <p className="text-3xl font-bold text-gray-900 leading-relaxed">{card.front}</p>
-            <span className="absolute bottom-6 text-sm text-gray-400 font-medium flex items-center gap-2">
-              <Sparkles className="w-4 h-4 animate-pulse" />
-              Clique para revelar
-            </span>
-          </div>
-
-          {/* Back */}
-          <div className="absolute inset-0 [backface-visibility:hidden] [transform:rotateY(180deg)] bg-gradient-to-br from-indigo-600 via-purple-600 to-indigo-700 rounded-3xl shadow-2xl flex flex-col items-center justify-center p-10 text-center text-white overflow-y-auto">
-            <span className="absolute top-6 left-6 text-xs font-bold text-indigo-200 uppercase tracking-wider flex items-center gap-2">
-              <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
-              Verso
-            </span>
-            <p className="text-2xl font-semibold leading-relaxed drop-shadow-lg mb-16">{card.back}</p>
-
-            {/* Rating buttons */}
-            <div className="absolute bottom-6 left-6 right-6 flex items-center justify-center gap-3">
-              <button
-                onClick={(e) => { e.stopPropagation(); handleRate('hard'); }}
-                className="flex-1 py-3 px-4 bg-gradient-to-r from-rose-500 to-red-600 rounded-xl font-bold text-white shadow-lg hover:shadow-xl hover:scale-105 transition-all flex items-center justify-center gap-2"
-              >
-                <span className="text-lg">🔴</span>
-                <span className="hidden sm:inline">Difícil</span>
-                <kbd className="hidden sm:inline text-xs bg-white/20 px-1.5 py-0.5 rounded">1</kbd>
-              </button>
-              <button
-                onClick={(e) => { e.stopPropagation(); handleRate('medium'); }}
-                className="flex-1 py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-500 rounded-xl font-bold text-white shadow-lg hover:shadow-xl hover:scale-105 transition-all flex items-center justify-center gap-2"
-              >
-                <span className="text-lg">🟡</span>
-                <span className="hidden sm:inline">Médio</span>
-                <kbd className="hidden sm:inline text-xs bg-white/20 px-1.5 py-0.5 rounded">2</kbd>
-              </button>
-              <button
-                onClick={(e) => { e.stopPropagation(); handleRate('easy'); }}
-                className="flex-1 py-3 px-4 bg-gradient-to-r from-emerald-500 to-green-600 rounded-xl font-bold text-white shadow-lg hover:shadow-xl hover:scale-105 transition-all flex items-center justify-center gap-2"
-              >
-                <span className="text-lg">🟢</span>
-                <span className="hidden sm:inline">Fácil</span>
-                <kbd className="hidden sm:inline text-xs bg-white/20 px-1.5 py-0.5 rounded">3</kbd>
-              </button>
-            </div>
-          </div>
+      <section className="grid w-full min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] h-[clamp(16rem,52dvh,31rem)] rounded-2xl border border-indigo-200 bg-white shadow-sm" aria-label={isFlipped ? 'Verso' : 'Frente'}>
+        <div className="flex items-center justify-between gap-3 border-b border-indigo-100 px-4 py-3 text-sm font-bold text-indigo-900">
+          <span>{isFlipped ? 'Verso' : 'Frente'}</span>
+          <span>{card.nextReviewAt ? 'Revisar ' + new Date(card.nextReviewAt).toLocaleDateString('pt-BR') : card.difficulty && card.difficulty !== 'unrated' ? DIFFICULTY_CONFIG[card.difficulty].label : ''}</span>
         </div>
-      </div>
+        <div key={isFlipped ? 'back' : 'front'} tabIndex={0} className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 py-4 text-base leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-gray-900 focus-visible:outline-indigo-600 sm:px-8 sm:text-xl">
+          {isFlipped ? card.back : card.front}
+        </div>
+        <button type="button" onClick={() => setIsFlipped(value => !value)}
+          className="min-h-11 rounded-b-2xl border-t border-indigo-100 bg-indigo-50 px-4 font-bold text-indigo-900 hover:bg-indigo-100">
+          {isFlipped ? 'Voltar à frente' : 'Revelar resposta'}
+        </button>
+      </section>
+
+      {isFlipped && (
+        <div className="grid w-full grid-cols-3 gap-2 text-sm sm:text-base">
+          <button type="button" onClick={() => handleRate('hard')} className="min-h-11 rounded-lg bg-rose-100 px-1 font-bold text-rose-900">Não lembrei</button>
+          <button type="button" onClick={() => handleRate('medium')} className="min-h-11 rounded-lg bg-amber-100 px-1 font-bold text-amber-900">Quase</button>
+          <button type="button" onClick={() => handleRate('easy')} className="min-h-11 rounded-lg bg-emerald-100 px-1 font-bold text-emerald-900">Lembrei</button>
+        </div>
+      )}
 
       {/* Navigation */}
       <div className="flex items-center gap-8 justify-center">
         <button
           onClick={handlePrev}
+          aria-label="Cartão anterior"
           className="p-4 rounded-full bg-white border-2 border-gray-200 shadow-lg hover:bg-gray-50 hover:border-gray-300 text-gray-600 transition-all active:scale-95 group"
         >
           <ChevronRight className="w-6 h-6 group-hover:-translate-x-1 transition-transform rotate-180" />
         </button>
 
         <div className="flex flex-col items-center text-sm">
-          <span className="font-bold text-gray-700 text-lg">{currentIndex + 1}</span>
+          <span className="font-bold text-gray-700 text-lg">{Math.min(currentIndex + 1, filteredCards.length)}</span>
           <span className="text-gray-400 text-xs">de {filteredCards.length}</span>
         </div>
 
         <button
           onClick={handleNext}
+          aria-label="Próximo cartão"
           className="p-4 rounded-full bg-gradient-to-r from-indigo-600 to-purple-600 shadow-xl shadow-indigo-300 hover:shadow-2xl hover:shadow-purple-400 text-white transition-all active:scale-95 group"
         >
           <ChevronRight className="w-6 h-6 group-hover:translate-x-1 transition-transform" />
         </button>
       </div>
+
+      <details className="w-full rounded-xl border border-gray-200 bg-white p-4">
+        <summary className="cursor-pointer text-sm font-bold">Ver baralho · {cards.length} cartões</summary>
+        <div className="mt-2 flex flex-wrap gap-3">
+          <button type="button" onClick={() => exportDeck('csv')} className="min-h-11 font-semibold text-indigo-800">Baixar CSV</button>
+          <button type="button" onClick={() => exportDeck('tsv')} className="min-h-11 font-semibold text-indigo-800">Baixar para Anki (TSV)</button>
+        </div>
+        <ul className="divide-y divide-gray-200">
+          {cards.map(item => <li key={item.id} className="flex items-start justify-between gap-2 py-2 text-sm">
+            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+              <p className="font-medium">{item.front}</p>
+              {item.nextReviewAt && <p className="text-gray-700">Próxima revisão · {new Date(item.nextReviewAt).toLocaleDateString('pt-BR')}</p>}
+            </div>
+            <button type="button" onClick={() => setEditing({ ...item })} className="rounded border border-indigo-300 px-2 py-1 font-semibold text-indigo-900">Editar</button>
+          </li>)}
+        </ul>
+        {editing && (
+          <form className="mt-4 space-y-2" onSubmit={event => {
+            event.preventDefault();
+            if (!editing.front.trim() || !editing.back.trim()) return;
+            const updated = cards.map(item => item.id === editing.id ? { ...editing, front: editing.front.trim(), back: editing.back.trim() } : item);
+            setCards(updated);
+            onUpdateCards?.(updated);
+            setEditing(null);
+          }}>
+            <label className="block text-sm font-semibold">Editar frente<textarea required value={editing.front} onChange={event => setEditing({ ...editing, front: event.target.value })} className="block w-full rounded border border-gray-400 p-2" /></label>
+            <label className="block text-sm font-semibold">Editar verso<textarea required value={editing.back} onChange={event => setEditing({ ...editing, back: event.target.value })} className="block w-full rounded border border-gray-400 p-2" /></label>
+            <button type="submit" className="min-h-11 rounded bg-indigo-700 px-3 font-semibold text-white">Salvar cartão</button>
+            <button type="button" onClick={() => setEditing(null)} className="min-h-11 px-3">Cancelar</button>
+          </form>
+        )}
+      </details>
 
       {/* Keyboard hint */}
       <p className="text-xs text-gray-400 text-center">
@@ -317,7 +312,7 @@ interface FilterBarProps {
 
 const FilterBar: React.FC<FilterBarProps> = ({ filter, setFilter, stats, showFilters, setShowFilters, onGenerate }) => (
   <div className="w-full space-y-3">
-    <div className="flex justify-between items-center">
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-3">
         <div className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 text-white rounded-lg shadow-lg shadow-indigo-200">
           <Layers className="w-5 h-5" />
