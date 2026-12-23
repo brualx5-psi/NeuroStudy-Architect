@@ -323,32 +323,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         try {
-            let { data, error } = await client
+            const { data, error } = await client
                 .from('user_usage_monthly')
                 .select('*')
                 .eq('user_id', userId)
                 .eq('month', currentMonth)
-                .single();
+                .maybeSingle();
 
             if (activeUserId.current !== userId) return;
-            if (error && error.code === 'PGRST116') {
-                const { data: newData, error: insertError } = await client
-                    .from('user_usage_monthly')
-                    .insert([createEmptyUsage(userId, currentMonth)])
-                    .select()
-                    .single();
+            if (error) throw error;
 
-                if (!insertError) data = newData;
-            }
-
-            if (activeUserId.current !== userId) return;
-            if (data) {
-                const normalized = normalizeUsage(data, userId, currentMonth);
-                setUsage(normalized);
-                saveLocalUsage(normalized);
-            } else {
-                setUsage(normalizeUsage(null, userId, currentMonth));
-            }
+            // The server owns quota rows. Feynman and export counters are local.
+            const local = loadLocalUsage(userId, currentMonth);
+            const normalized = normalizeUsage({
+                ...data,
+                month: currentMonth,
+                feynman_used: local?.feynman_used ?? 0,
+                pdf_exports: local?.pdf_exports ?? 0
+            }, userId, currentMonth);
+            setUsage(normalized);
+            saveLocalUsage(normalized);
         } catch (error) {
             console.error('Erro ao buscar consumo:', error);
             if (activeUserId.current !== userId) return;
@@ -516,7 +510,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const incrementUsage = async (updates: Partial<Record<UsageMetric, number>>) => {
         if (!user) return;
-        const client = getSupabaseClient();
         const currentMonth = getCurrentMonth();
         const current = normalizeUsage(usage, user.id, currentMonth);
         const updatedAt = new Date().toISOString();
@@ -531,23 +524,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setUsage(nextUsage);
         saveLocalUsage(nextUsage);
-
-        if (!client) return;
-
-        try {
-            const updateFields: Record<string, number | string> = { updated_at: updatedAt };
-            Object.keys(updates).forEach((key) => {
-                const typedKey = key as UsageMetric;
-                updateFields[typedKey] = nextUsage[typedKey] as number;
-            });
-            await client
-                .from('user_usage_monthly')
-                .update(updateFields)
-                .eq('user_id', user.id)
-                .eq('month', currentMonth);
-        } catch (error) {
-            console.error('Erro ao incrementar uso:', error);
-        }
     };
 
     return (
